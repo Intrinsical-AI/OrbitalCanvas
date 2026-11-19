@@ -1,7 +1,7 @@
 import { DEFAULTS } from './config.js';
 import { orbitPoint } from './geometry/euclidean.js';
-import { evictOldest, getSpawner, layoutRing, radialLevels } from './spawner.js';
-import { stepRing, syncRingTrig } from './ring.js';
+import { evictOldest, initialRings, layoutRing, radialLevels, spawnRings } from './spawner.js';
+import { orientRing, stepRing } from './ring.js';
 
 /** Hard particle limit in Safe mode; rendering cost still depends on style and hardware. */
 export const PARTICLE_BUDGET = 4000;
@@ -40,10 +40,9 @@ export class Scene {
    * Discard all rings and rebuild from the current config. Resets simulated time.
    */
   restart(population = 'full') {
-    this.spawner = getSpawner(this.config.spawnMode);
     this.time = 0;
 
-    const rings = this.spawner.initial(this.config, population);
+    const rings = initialRings(this.config, population);
     this.state = {
       rings,
       seq: rings.length ? rings[rings.length - 1].seq : 0,
@@ -78,11 +77,7 @@ export class Scene {
         (changed.has('ringSpacing') && this.config.spawnMode === 'generative');
       if (planesChanged || radiiChanged) {
         this.rings.forEach((ring, index) => {
-          if (planesChanged) {
-            ring.tilt = ring.orientationSlot * this.config.planeAngle;
-            ring.yaw = ring.tilt;
-            syncRingTrig(ring);
-          }
+          if (planesChanged) orientRing(ring, this.config.planeAngle);
           if (radiiChanged) layoutRing(ring, this.config, index);
         });
       }
@@ -109,13 +104,14 @@ export class Scene {
     this.time += dt;
 
     const { speed, fadeDuration } = this.config;
-    const surviving = [];
-    for (const ring of this.state.rings) {
-      if (stepRing(ring, dt, speed, fadeDuration)) surviving.push(ring);
+    const rings = this.rings;
+    let surviving = 0;
+    for (const ring of rings) {
+      if (stepRing(ring, dt, speed, fadeDuration)) rings[surviving++] = ring;
     }
-    this.state.rings = surviving;
+    rings.length = surviving;
 
-    this.spawner.update(this.state, dt, this.config);
+    if (this.config.spawnMode === 'generative') spawnRings(this.state, dt, this.config);
   }
 
   /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { orbitPoint } from '../src/core/geometry/euclidean.js';
-import { createRing, syncRingTrig } from '../src/core/ring.js';
+import { createRing } from '../src/core/ring.js';
 
 function pointOnRing(ring, index, count) {
   return orbitPoint(ring, index, count, { x: 0, y: 0, z: 0 });
@@ -11,19 +11,24 @@ function pointOnRing(ring, index, count) {
  * @returns {import('../src/core/ring.js').Ring}
  */
 function ring(overrides = {}) {
-  return syncRingTrig({ ...createRing({ seq: 0, radius: 100, planeAngle: 0 }), ...overrides });
+  const value = { ...createRing({ seq: 0, radius: 100, planeAngle: 0 }), ...overrides };
+  value.planeCos = Math.cos(value.angle);
+  value.planeSin = Math.sin(value.angle);
+  value.phaseCos = Math.cos(value.phase);
+  value.phaseSin = Math.sin(value.phase);
+  return value;
 }
 
-/** Closed-form reference: rotateX(tilt), then rotateZ(yaw), evaluated directly. */
+/** Closed-form reference: rotateX(angle), then rotateZ(angle), evaluated directly. */
 function reference(r, index, count) {
   const theta = (2 * Math.PI * index) / count + r.phase;
   const localX = r.radius * Math.cos(theta);
   const localY = r.radius * Math.sin(theta);
-  const tiltedY = localY * Math.cos(r.tilt);
+  const tiltedY = localY * Math.cos(r.angle);
   return {
-    x: localX * Math.cos(r.yaw) - tiltedY * Math.sin(r.yaw),
-    y: localX * Math.sin(r.yaw) + tiltedY * Math.cos(r.yaw),
-    z: localY * Math.sin(r.tilt),
+    x: localX * Math.cos(r.angle) - tiltedY * Math.sin(r.angle),
+    y: localX * Math.sin(r.angle) + tiltedY * Math.cos(r.angle),
+    z: localY * Math.sin(r.angle),
   };
 }
 
@@ -35,8 +40,7 @@ describe('orbitPoint', () => {
       for (let trial = 0; trial < 20; trial++) {
         const r = ring({
           radius: 50 + Math.abs(rand()) * 100,
-          tilt: rand(),
-          yaw: rand(),
+          angle: rand(),
           phase: rand() * 40,
         });
         for (let i = 0; i < count; i += Math.max(1, count >> 3)) {
@@ -51,40 +55,38 @@ describe('orbitPoint', () => {
   });
 
   it('places every particle at exactly the ring radius, whatever the orientation', () => {
-    for (const tilt of [0, 0.3, 1.1, Math.PI / 2, 2.9]) {
-      for (const yaw of [0, 0.7, 2.2]) {
-        const r = ring({ radius: 137, tilt, yaw });
-        for (let i = 0; i < 12; i++) {
-          const { x, y, z } = pointOnRing(r, i, 12);
-          expect(Math.hypot(x, y, z)).toBeCloseTo(137, 9);
-        }
+    for (const angle of [0, 0.3, 1.1, Math.PI / 2, 2.9]) {
+      const r = ring({ radius: 137, angle });
+      for (let i = 0; i < 12; i++) {
+        const { x, y, z } = pointOnRing(r, i, 12);
+        expect(Math.hypot(x, y, z)).toBeCloseTo(137, 9);
       }
     }
   });
 
   it('keeps an untilted ring in the XY plane', () => {
-    const r = ring({ tilt: 0, yaw: 0 });
+    const r = ring({ angle: 0 });
     for (let i = 0; i < 16; i++) {
       expect(pointOnRing(r, i, 16).z).toBeCloseTo(0, 12);
     }
   });
 
-  it('puts a quarter-turn tilt into the XZ plane', () => {
-    // rotateX(PI/2) sends the local +Y axis to +Z, so the circle loses its Y extent.
-    const r = ring({ tilt: Math.PI / 2, yaw: 0 });
+  it('puts a quarter-turn orientation into the YZ plane', () => {
+    // X sends local +Y to +Z, then Z sends local +X to +Y.
+    const r = ring({ angle: Math.PI / 2 });
     for (let i = 0; i < 16; i++) {
-      expect(pointOnRing(r, i, 16).y).toBeCloseTo(0, 12);
+      expect(pointOnRing(r, i, 16).x).toBeCloseTo(0, 12);
     }
   });
 
   it('a tilted ring genuinely leaves the XY plane', () => {
-    const r = ring({ tilt: 0.6, yaw: 0.2 });
+    const r = ring({ angle: 0.6 });
     const zs = Array.from({ length: 24 }, (_, i) => pointOnRing(r, i, 24).z);
     expect(Math.max(...zs.map(Math.abs))).toBeGreaterThan(1);
   });
 
   it('distributes particles evenly around the circle', () => {
-    const r = ring({ tilt: 0, yaw: 0, radius: 10 });
+    const r = ring({ angle: 0, radius: 10 });
     const first = pointOnRing(r, 0, 4);
     const quarter = pointOnRing(r, 1, 4);
     expect(first.x).toBeCloseTo(10, 9);
@@ -94,8 +96,8 @@ describe('orbitPoint', () => {
   });
 
   it('advances every particle by the ring phase', () => {
-    const base = ring({ tilt: 0, yaw: 0, radius: 10, phase: 0 });
-    const turned = ring({ tilt: 0, yaw: 0, radius: 10, phase: Math.PI / 2 });
+    const base = ring({ angle: 0, radius: 10, phase: 0 });
+    const turned = ring({ angle: 0, radius: 10, phase: Math.PI / 2 });
     const a = pointOnRing(base, 0, 4);
     const b = pointOnRing(turned, 0, 4);
     expect(b.x).toBeCloseTo(pointOnRing(base, 1, 4).x, 9);
@@ -103,16 +105,23 @@ describe('orbitPoint', () => {
     expect(a.x).not.toBeCloseTo(b.x, 3);
   });
 
-  it('yaw is not a no-op once the ring is tilted', () => {
-    const tilted = ring({ tilt: 0.8, yaw: 0 });
-    const yawed = ring({ tilt: 0.8, yaw: 1.2 });
-    const a = pointOnRing(tilted, 3, 12);
-    const b = pointOnRing(yawed, 3, 12);
-    expect(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)).toBeGreaterThan(1);
+  it('applies the Z rotation after X, retaining the oriented ring normal', () => {
+    const angle = 0.8;
+    const r = ring({ angle, radius: 1 });
+    const a = pointOnRing(r, 0, 4);
+    const b = pointOnRing(r, 1, 4);
+    const normal = {
+      x: a.y * b.z - a.z * b.y,
+      y: a.z * b.x - a.x * b.z,
+      z: a.x * b.y - a.y * b.x,
+    };
+    expect(normal.x).toBeCloseTo(Math.sin(angle) ** 2, 12);
+    expect(normal.y).toBeCloseTo(-Math.sin(angle) * Math.cos(angle), 12);
+    expect(normal.z).toBeCloseTo(Math.cos(angle), 12);
   });
 
   it('can write a point into a reusable output object', () => {
-    const r = ring({ radius: 73, tilt: Math.PI / 2, yaw: Math.PI / 2, phase: 0 });
+    const r = ring({ radius: 73, angle: Math.PI / 2, phase: 0 });
     const out = { x: 0, y: 0, z: 0 };
     expect(orbitPoint(r, 1, 4, out)).toBe(out);
     expect(out.x).toBeCloseTo(0, 10);

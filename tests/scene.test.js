@@ -211,8 +211,7 @@ describe('Scene.setMany', () => {
     const before = positions(scene);
     expect(scene.setMany([['planeAngle', Math.PI / 2]])).toBe(false);
 
-    expect(scene.rings[1].tilt).toBe((scene.rings[1].orientationSlot * Math.PI) / 2);
-    expect(scene.rings[1].yaw).toBe((scene.rings[1].orientationSlot * Math.PI) / 2);
+    expect(scene.rings[1].angle).toBe((scene.rings[1].seq * (Math.PI / 2)) % (2 * Math.PI));
     expect(positions(scene)).not.toEqual(before);
   });
 });

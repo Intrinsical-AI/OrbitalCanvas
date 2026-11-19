@@ -50,7 +50,22 @@ it('returning to Safe immediately drops the oldest prefix including fading rings
 
 it('bounds ring orientation independently of a long-running creation index', () => {
   const ring = createRing({ seq: 48000003, radius: 1, planeAngle: 0.2 });
-  expect(ring.orientationSlot).toBe(3);
-  expect(ring.tilt).toBeCloseTo(0.6);
+  expect(ring.angle).toBeGreaterThanOrEqual(0);
+  expect(ring.angle).toBeLessThan(2 * Math.PI);
+  expect(ring.planeCos).toBeCloseTo(Math.cos(48000003 * 0.2), 6);
+  expect(ring.planeSin).toBeCloseTo(Math.sin(48000003 * 0.2), 6);
   expect(ring.seq).toBe(48000003);
 });
+
+it.each([8, 15, 72, 37])(
+  'keeps the tilt sweep continuous across the 48-ring boundary at %i°',
+  (degrees) => {
+    const planeAngle = (degrees * Math.PI) / 180;
+    // Rotation between consecutive rings, as a signed angle in (-π, π].
+    const turn = (seq) => {
+      const [a, b] = [seq, seq + 1].map((n) => createRing({ seq: n, radius: 1, planeAngle }));
+      return Math.atan2(Math.sin(b.angle - a.angle), Math.cos(b.angle - a.angle));
+    };
+    for (const seq of [0, 46, 47, 48, 95, 1000]) expect(turn(seq)).toBeCloseTo(planeAngle, 9);
+  }
+);
