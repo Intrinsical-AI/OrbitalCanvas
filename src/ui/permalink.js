@@ -192,13 +192,17 @@ export function readPreferences(storage) {
       format: ['share', 'auto'].includes(saved.capture?.format)
         ? saved.capture.format
         : CAPTURE_DEFAULTS.format,
-      resolution: ['screen', 'landscape', 'square', 'portrait'].includes(saved.capture?.resolution)
+      resolution: ['screen', 'landscape', 'square', 'feed', 'portrait'].includes(
+        saved.capture?.resolution
+      )
         ? saved.capture.resolution
-        : 'screen',
+        : CAPTURE_DEFAULTS.resolution,
       duration: Number.isInteger(saved.capture?.duration)
         ? clamp(saved.capture.duration, 1, 120)
-        : 6,
-      fps: [24, 30, 60, 120].includes(saved.capture?.fps) ? saved.capture.fps : 30,
+        : CAPTURE_DEFAULTS.duration,
+      fps: [24, 30, 60, 120].includes(saved.capture?.fps)
+        ? saved.capture.fps
+        : CAPTURE_DEFAULTS.fps,
     },
   };
 }

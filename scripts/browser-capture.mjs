@@ -18,7 +18,6 @@ async function closeCapture(h, page, context) {
         recording: app?.capture?.recorder?.recording,
         fallback: app?.capture?.recorder?.fallback,
         specification: app?.capture?.spec,
-        workerJobId: app?.capture?.recorder?.workerTask?.job?.jobId,
         workers: window.captureWorkers?.map((worker) => ({ ended: worker.ended })),
         workerEvents: window.captureWorkerEvents?.slice(-10),
         workerStates: window.captureWorkerStates?.slice(-10),
@@ -52,7 +51,7 @@ async function clickExport(page) {
   await expect.poll(() => page.evaluate(() => window.captureExportClicks)).toBe(before + 1);
 }
 
-async function setup(h, options = {}) {
+async function setup(h, { fallback = false, ...options } = {}) {
   const result = await h.page({ viewport: { width: 640, height: 560 }, ...options });
   const { page } = result;
   await page.evaluate(
@@ -91,7 +90,7 @@ async function setup(h, options = {}) {
         return stream;
       };
     },
-    { fallback: options.fallback === true }
+    { fallback }
   );
   await page.locator('#captureButton').click();
   await page.locator('#captureType').selectOption('video');
@@ -237,6 +236,70 @@ async function videoReceipt(h, download, name, exact = true) {
 }
 
 export function captureCases(get) {
+  test('capture flushes pending edits, scales previews and releases them on close', async () => {
+    const { page, context, errors } = await get().page({
+      viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    try {
+      const snapshot = await page.evaluate(() => {
+        const app = window.smokeApp;
+        app.changeParameter('size', 6, true);
+        app.capture.open();
+        const pendingPng = app.capture.pngFrame.toDataURL();
+        app.draw(0, true);
+        const freshPng = app.capture.snapshot().toDataURL();
+        return {
+          matches: pendingPng === freshPng,
+          width: app.capture.pngFrame.width,
+          height: app.capture.pngFrame.height,
+        };
+      });
+      assert.equal(snapshot.matches, true, 'PNG must contain the edit before its queued paint');
+      await page.locator('#captureType').selectOption('video');
+      await page.locator('#resolutionInput').selectOption('landscape');
+      const preview = await page.evaluate(() => {
+        const app = window.smokeApp,
+          canvas = app.el.capturePreview;
+        return {
+          width: canvas.width,
+          height: canvas.height,
+          scene: [app.capture.previewScene.canvas.width, app.capture.previewScene.canvas.height],
+          output: [app.capture.spec.width, app.capture.spec.height],
+        };
+      });
+      assert.deepEqual(preview.output, [1920, 1080]);
+      assert.ok(preview.width < 1920 && preview.height < 1080);
+      assert.ok(Math.abs(preview.width / preview.height - 16 / 9) < 0.02);
+      await page.locator('#captureClose').click();
+      const released = await page.evaluate(() => {
+        const app = window.smokeApp;
+        return {
+          width: app.el.capturePreview.width,
+          height: app.el.capturePreview.height,
+          png: app.capture.pngFrame,
+          scene: app.capture.previewScene,
+          running: app.running,
+        };
+      });
+      assert.ok(released.width * released.height <= 1);
+      assert.equal(released.png, null);
+      assert.equal(released.scene, null);
+      assert.equal(released.running, false);
+      await page.locator('#captureButton').click();
+      await page.locator('#captureType').selectOption('png');
+      assert.deepEqual(
+        await page.evaluate(() => [
+          window.smokeApp.capture.pngFrame.width,
+          window.smokeApp.capture.pngFrame.height,
+        ]),
+        [snapshot.width, snapshot.height]
+      );
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
   test('PNG preserves the exact artwork buffer including trails', async () => {
     const { page, context } = await get().page();
     try {
@@ -583,7 +646,7 @@ export function captureCases(get) {
       await page.locator('#videoFormatInput').selectOption('share');
       const supported = await page.evaluate(async () => {
         if (typeof Worker !== 'function') return false;
-        const canvas = window.smokeApp.capture.previewScene.canvas;
+        const canvas = window.smokeApp.capture.spec;
         const moduleUrl = new URL('/src/ui/webcodecs-export.js', location.href).href;
         const source = `import { selectCodec } from ${JSON.stringify(moduleUrl)};
           if (typeof OffscreenCanvas !== 'function' || typeof VideoEncoder !== 'function' || typeof VideoFrame !== 'function') postMessage(null);

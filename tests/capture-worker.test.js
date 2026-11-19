@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultDocument } from '../src/ui/permalink.js';
 
 const mocks = vi.hoisted(() => ({
-  selectCodec: vi.fn(),
+  selectEncoding: vi.fn(),
   encode: vi.fn(),
   render: vi.fn(),
   scene: vi.fn(),
 }));
 vi.mock('../src/ui/webcodecs-export.js', () => ({
-  selectCodec: mocks.selectCodec,
+  selectEncoding: mocks.selectEncoding,
   encode: mocks.encode,
 }));
 vi.mock('../src/ui/capture.js', async (original) => ({
@@ -45,7 +45,7 @@ beforeEach(() => {
     }
   );
   vi.stubGlobal('VideoFrame', class {});
-  mocks.selectCodec.mockResolvedValue('avc');
+  mocks.selectEncoding.mockResolvedValue({ codec: 'avc', profile: 'baseline' });
   mocks.encode.mockImplementation(async ({ renderFrame, onProgress, onPhase }) => {
     renderFrame(0);
     onProgress(1);
@@ -56,7 +56,6 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 const request = () => ({
   type: 'start',
-  jobId: 7,
   document: defaultDocument(),
   spec: { width: 640, height: 480, fps: 30, duration: 1, format: 'share' },
 });
@@ -73,9 +72,12 @@ describe('capture worker protocol', () => {
     const [message, transfer] = scope.postMessage.mock.calls.at(-1);
     expect(message).toMatchObject({
       type: 'complete',
-      jobId: 7,
-      result: { codec: 'avc', mimeType: 'video/mp4', frames: 30 },
+      result: { codec: 'avc', profile: 'baseline', mimeType: 'video/mp4', frames: 30 },
     });
+    // The probed H.264 profile is what gets encoded, not a default.
+    expect(mocks.encode).toHaveBeenCalledWith(
+      expect.objectContaining({ codec: 'avc', profile: 'baseline', fps: 30, duration: 1 })
+    );
     expect(transfer).toEqual([message.result.buffer]);
     expect(scope.postMessage.mock.calls.map(([data]) => data.type)).toEqual([
       'phase',
@@ -91,10 +93,10 @@ describe('capture worker protocol', () => {
       vi.stubGlobal(name, undefined);
       await run();
       expect(scope.postMessage).toHaveBeenLastCalledWith(
-        expect.objectContaining({ type: 'unavailable', jobId: 7 }),
+        expect.objectContaining({ type: 'unavailable' }),
         []
       );
-      expect(mocks.selectCodec).not.toHaveBeenCalled();
+      expect(mocks.selectEncoding).not.toHaveBeenCalled();
       expect(mocks.encode).not.toHaveBeenCalled();
     }
   );
@@ -114,10 +116,14 @@ describe('capture worker protocol', () => {
     );
   });
   it('checks unsupported encoding before creating the exported timeline', async () => {
-    mocks.selectCodec.mockResolvedValue(null);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.selectEncoding.mockImplementation(async (canvas, { onProbeFailure }) => {
+      onProbeFailure({ codec: 'avc', codecString: 'avc1.4d0028', reason: 'no avcC' });
+      return null;
+    });
     await run();
     expect(scope.postMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ type: 'unavailable' }),
+      expect.objectContaining({ type: 'unavailable', details: ['avc1.4d0028: no avcC'] }),
       []
     );
     expect(mocks.scene).not.toHaveBeenCalled();

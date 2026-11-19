@@ -9,72 +9,55 @@ export class Recorder {
     this.onState = onState;
     this.recording = false;
     this.fallback = false;
-    this.aborted = false;
     this.cancelCapture = null;
-    this.workerTask = null;
+    this.abortReason = null;
   }
 
   cancel(reason = cancelled()) {
-    if (!this.recording) return;
-    this.aborted = true;
+    if (!this.recording || this.abortReason) return;
     this.abortReason = reason;
     this.cancelCapture?.(reason);
   }
 
   /** No page-thread encoder or simulation callback is retained by the worker job. */
-  async record({
-    document,
-    width = this.canvas.width,
-    height = this.canvas.height,
-    format = 'share',
-    fps,
-    duration,
-  }) {
+  async record({ document, spec: options }) {
     if (this.recording) throw new Error('A recording is already in progress.');
-    const spec = validateCaptureSpec({ width, height, format, fps, duration });
+    const spec = validateCaptureSpec(options);
     this.recording = true;
     this.fallback = false;
-    this.aborted = false;
     this.abortReason = null;
     try {
-      this.#report(true, 0, 'preparing encoder');
-      this.workerTask = new WorkerCapture((state) => {
+      this.#report(0, 'preparing');
+      const worker = new WorkerCapture((state) => {
         const progress =
           state.type === 'progress' ? state.progress : state.phase === 'finalizing' ? 1 : 0;
-        const note =
-          state.phase === 'finalizing'
-            ? 'Finalizing video'
-            : state.codec
-              ? `${state.codec.toUpperCase()} · frame-exact`
-              : 'preparing encoder';
-        this.#report(true, progress, note);
+        this.#report(progress, state.phase ?? 'encoding');
       });
-      this.cancelCapture = (reason) => this.workerTask?.cancel(reason);
+      this.cancelCapture = (reason) => worker.cancel(reason);
       let encoded;
       try {
-        encoded = await this.workerTask.run({ document, spec });
+        encoded = await worker.run({ document, spec });
       } catch (error) {
-        if (this.aborted) throw this.abortReason;
+        if (this.abortReason) throw this.abortReason;
         if (error.code !== 'CAPTURE_UNAVAILABLE') throw error;
-        if (format === 'share') throw sharingUnavailable();
+        if (spec.format === 'share') throw sharingUnavailable(error.details);
         return await this.#recordWithMediaRecorder({ document, ...spec });
       }
-      if (this.aborted) throw this.abortReason;
+      if (this.abortReason) throw this.abortReason;
       const blob = new Blob([encoded.buffer], { type: encoded.mimeType });
       const filename = `orbital-canvas-${timestamp()}.${encoded.extension}`;
       download(blob, filename);
       return { filename, strategy: `webcodecs:${encoded.codec}` };
     } finally {
-      this.workerTask = null;
       this.cancelCapture = null;
       this.recording = false;
       this.fallback = false;
-      this.#report(false, 0, '');
+      this.#report(0, 'idle');
     }
   }
 
-  #report(recording, progress, note) {
-    this.onState?.({ recording, progress, note });
+  #report(progress, phase) {
+    this.onState?.({ recording: this.recording, fallback: this.fallback, progress, phase });
   }
 
   /** Real-time is selected only for capability failure before deterministic encoding starts. */
@@ -114,14 +97,14 @@ export class Recorder {
           (event) => reject(event.error ?? new Error('Capture failed.')),
           { once: true }
         );
-        this.cancelCapture = (reason = cancelled()) => reject(reason);
+        this.cancelCapture = reject;
         const startedAt = performance.now();
         let previousElapsed = 0;
         let renderedFrame = 0;
         const tick = (now) => {
           rafId = null;
           try {
-            if (this.aborted) {
+            if (this.abortReason) {
               reject(this.abortReason);
               return;
             }
@@ -131,7 +114,7 @@ export class Recorder {
               scene.render(elapsed - previousElapsed);
               previousElapsed = elapsed;
               renderedFrame = dueFrame;
-              this.#report(true, elapsed / duration, 'MediaRecorder · real time');
+              this.#report(elapsed / duration, 'encoding');
             }
             if (elapsed >= duration) recorder.stop();
             else rafId = requestAnimationFrame(tick);
@@ -140,10 +123,10 @@ export class Recorder {
           }
         };
         recorder.start(250);
-        this.#report(true, 0, 'MediaRecorder · real time');
+        this.#report(0, 'encoding');
         rafId = requestAnimationFrame(tick);
       });
-      if (this.aborted) throw this.abortReason;
+      if (this.abortReason) throw this.abortReason;
       const actualType = recorder.mimeType || chunks.find((chunk) => chunk.type)?.type || mimeType;
       const extension = { 'video/webm': 'webm', 'video/mp4': 'mp4' }[
         actualType?.split(';')[0].trim().toLowerCase()
@@ -155,7 +138,6 @@ export class Recorder {
       download(blob, filename);
       return { filename, strategy: 'mediarecorder' };
     } finally {
-      this.cancelCapture = null;
       if (rafId !== null) cancelAnimationFrame(rafId);
       try {
         if (recorder && recorder.state !== 'inactive') recorder.stop();
@@ -166,9 +148,12 @@ export class Recorder {
   }
 }
 
-function sharingUnavailable() {
+/** @param {string[]} [details] Encoder rejections reported by the capture worker. */
+function sharingUnavailable(details = []) {
+  const reasons = details.length ? ' Encoder reported: ' + details.join(' · ') : '';
   return new Error(
-    'H.264/MP4 encoding is unavailable in this browser. Try another browser or choose Automatic for other video formats.'
+    'H.264/MP4 encoding is unavailable in this browser. Chromium-based browsers and Safari usually provide it; or choose Automatic and convert the file to H.264 MP4 before sharing (see the README).' +
+      reasons
   );
 }
 

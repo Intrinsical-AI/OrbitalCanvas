@@ -6,9 +6,8 @@ let started = false;
 self.onmessage = async ({ data }) => {
   if (started || data?.type !== 'start') return;
   started = true;
-  const { jobId } = data;
   const send = (type, fields = {}, transfer = []) =>
-    self.postMessage({ type, jobId, ...fields }, transfer);
+    self.postMessage({ type, ...fields }, transfer);
   try {
     const spec = validateCaptureSpec(data.spec);
     const document = validateDocument(data.document);
@@ -27,19 +26,29 @@ self.onmessage = async ({ data }) => {
       return;
     }
     send('phase', { phase: 'probing' });
-    const { selectCodec, encode } = await import('./webcodecs-export.js');
-    const codec = await selectCodec(canvas, spec);
-    if (!codec) {
-      send('unavailable', { message: 'No working video encoder supports this capture.' });
+    const { selectEncoding, encode } = await import('./webcodecs-export.js');
+    const details = [];
+    const encoding = await selectEncoding(canvas, {
+      ...spec,
+      onProbeFailure: ({ codecString, reason }) => {
+        details.push(codecString + ': ' + reason);
+        console.warn('Capture probe rejected', codecString, reason);
+      },
+    });
+    if (!encoding) {
+      send('unavailable', {
+        message: 'No working video encoder supports this capture.',
+        details,
+      });
       return;
     }
     // Probing uses separate output resources; the exported simulation always starts fresh.
     const scene = new CaptureScene(document, canvas);
-    send('phase', { phase: 'encoding', codec });
+    send('phase', { phase: 'encoding' });
     let lastProgressAt = -Infinity;
     const result = await encode({
       canvas,
-      codec,
+      ...encoding,
       fps: spec.fps,
       duration: spec.duration,
       renderFrame: (dt) => scene.render(dt),
@@ -47,11 +56,11 @@ self.onmessage = async ({ data }) => {
         const now = performance.now();
         if (progress < 1 && now - lastProgressAt < 100) return;
         lastProgressAt = now;
-        send('progress', { progress, codec });
+        send('progress', { progress });
       },
-      onPhase: (phase) => send('phase', { phase, codec }),
+      onPhase: (phase) => send('phase', { phase }),
     });
-    send('complete', { result: { ...result, codec } }, [result.buffer]);
+    send('complete', { result: { ...result, ...encoding } }, [result.buffer]);
   } catch (error) {
     send('error', { message: error.message || 'Video encoding failed.', code: error.code });
   }

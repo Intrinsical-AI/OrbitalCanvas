@@ -11,6 +11,7 @@ export class CaptureController {
     this.recorder = null;
   }
   snapshot() {
+    this.app.flushDraw?.();
     const { frame, dpr } = this.app.viewport;
     const canvas = this.app.doc.createElement('canvas');
     canvas.width = Math.max(1, Math.floor(frame.width * dpr));
@@ -49,6 +50,7 @@ export class CaptureController {
     this.app.commit();
     this.wasRunning = this.app.running;
     this.app.stop();
+    this.resumeOnClose = true;
     try {
       this.pngFrame = this.snapshot();
       this.previewScene = null;
@@ -60,10 +62,12 @@ export class CaptureController {
       this.el.fpsInput.value = String(saved.fps);
       this.el.captureError.textContent = '';
       this.el.recordingIndicator.textContent = '';
-      this.prepare();
       this.el.captureDialog.showModal();
+      this.prepare();
     } catch (error) {
+      this.resumeOnClose = false;
       this.release();
+      if (this.el.captureDialog.open) this.el.captureDialog.close();
       this.app.status(error.message);
       if (this.wasRunning) this.app.start();
     }
@@ -82,6 +86,29 @@ export class CaptureController {
       fps: Number(this.el.fpsInput.value),
     };
   }
+  renderPreview(size, video) {
+    const canvas = this.el.capturePreview;
+    canvas.style.aspectRatio = size.width + ' / ' + size.height;
+    const rect = canvas.getBoundingClientRect();
+    const dpr = this.app.viewport.dpr;
+    const scale = Math.min(1, (rect.width * dpr) / size.width, (rect.height * dpr) / size.height);
+    const width = Math.max(1, Math.floor(size.width * scale));
+    const height = Math.max(1, Math.floor(size.height * scale));
+    const resized = canvas.width !== width || canvas.height !== height;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new Error('Could not create the capture preview.');
+    if (video) {
+      if (this.previewKind !== 'video' || resized)
+        this.previewScene = new CaptureScene(this.document, canvas);
+    } else {
+      this.previewScene = null;
+      if (this.previewKind !== 'png' || resized)
+        context.drawImage(this.pngFrame, 0, 0, width, height);
+    }
+    this.previewKind = video ? 'video' : 'png';
+  }
   prepare() {
     const text = (element, value) => {
       if (element.textContent !== value) element.textContent = value;
@@ -91,10 +118,10 @@ export class CaptureController {
     text(this.el.exportButton, video ? 'Export video' : 'Save PNG');
     text(this.el.captureError, '');
     this.spec = null;
-    let source = this.pngFrame;
+    let size = this.pngFrame;
     if (video) {
       const options = this.options();
-      const size = captureSize(options.resolution, this.pngFrame);
+      size = captureSize(options.resolution, this.pngFrame);
       const limit = captureLimit(size, options.fps);
       this.el.durationInput.max = String(limit);
       try {
@@ -102,13 +129,6 @@ export class CaptureController {
       } catch (error) {
         text(this.el.captureError, error.message);
       }
-      if (
-        !this.previewScene ||
-        this.previewScene.canvas.width !== size.width ||
-        this.previewScene.canvas.height !== size.height
-      )
-        this.previewScene = new CaptureScene(this.document, this.canvas(size));
-      source = this.previewScene.canvas;
       text(
         this.el.captureSummary,
         size.width + ' × ' + size.height + ' · up to ' + limit + ' s at ' + options.fps + ' FPS'
@@ -119,21 +139,17 @@ export class CaptureController {
         storePreferences(this.app.preferences);
       }
     } else {
-      text(this.el.captureSummary, source.width + ' × ' + source.height + ' · native PNG');
+      text(this.el.captureSummary, size.width + ' × ' + size.height + ' · native PNG');
       text(this.el.capturePreviewNote, 'Exact current frame · includes accumulated trails');
     }
     this.el.exportButton.disabled = video && !this.spec;
-    if (this.el.capturePreview.width !== source.width) this.el.capturePreview.width = source.width;
-    if (this.el.capturePreview.height !== source.height)
-      this.el.capturePreview.height = source.height;
-    const context = this.el.capturePreview.getContext('2d', { alpha: false });
-    if (!context) throw new Error('Could not create the capture preview.');
-    context.drawImage(source, 0, 0);
+    this.renderPreview(size, video);
   }
   refresh() {
     try {
       this.prepare();
     } catch (error) {
+      this.releasePreview();
       this.spec = null;
       this.el.exportButton.disabled = true;
       this.el.captureError.textContent = error.message;
@@ -148,6 +164,7 @@ export class CaptureController {
     try {
       this.prepare();
     } catch (error) {
+      this.releasePreview();
       this.el.captureError.textContent = error.message;
       return;
     }
@@ -169,13 +186,15 @@ export class CaptureController {
           this.el.recordingIndicator.textContent =
             Math.round(state.progress * 100) +
             '% · ' +
-            (state.note.includes('MediaRecorder')
+            (state.fallback
               ? 'Real-time capture; frames may vary'
-              : state.progress === 0
-                ? 'Preparing video'
-                : 'Encoding video');
+              : state.phase === 'finalizing'
+                ? 'Finalizing video'
+                : state.progress === 0
+                  ? 'Preparing video'
+                  : 'Encoding video');
       });
-      const result = await this.recorder.record({ ...this.spec, document: this.document });
+      const result = await this.recorder.record({ spec: this.spec, document: this.document });
       if (!this.app.destroyed) this.el.recordingIndicator.textContent = 'Saved ' + result.filename;
     } catch (error) {
       if (!this.app.destroyed)
@@ -194,9 +213,16 @@ export class CaptureController {
   cancel() {
     this.recorder?.cancel();
   }
+  releasePreview() {
+    this.previewScene = null;
+    this.previewKind = null;
+    this.el.capturePreview.width = 1;
+    this.el.capturePreview.height = 1;
+    this.el.capturePreview.style.aspectRatio = '';
+  }
   release() {
     this.pngFrame = null;
-    this.previewScene = null;
+    this.releasePreview();
     this.document = null;
     this.spec = null;
     this.app.hideShareLink();
@@ -215,8 +241,10 @@ export class CaptureController {
       }
     });
     on(e.captureDialog, 'close', () => {
+      const resume = this.resumeOnClose;
+      this.resumeOnClose = false;
       this.release();
-      if (!this.app.destroyed) {
+      if (!this.app.destroyed && resume) {
         if (this.wasRunning) this.app.start();
         e.captureButton.focus();
       }
@@ -237,8 +265,13 @@ export class CaptureController {
           new Error('Real-time capture needs a visible tab. Keep this tab open and try again.')
         );
     });
+    if (this.app.doc.defaultView)
+      on(this.app.doc.defaultView, 'resize', () => {
+        if (e.captureDialog.open && this.pngFrame && !this.exporting) this.refresh();
+      });
   }
   destroy() {
+    this.resumeOnClose = false;
     this.cancel();
     this.release();
   }

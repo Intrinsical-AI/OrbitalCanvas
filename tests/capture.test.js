@@ -10,7 +10,7 @@ import {
 import { trailOpacity } from '../src/view/renderer.js';
 import { defaultDocument } from '../src/ui/permalink.js';
 
-it.each(['landscape', 'square', 'portrait', 'screen'])(
+it.each(['landscape', 'square', 'feed', 'portrait', 'screen'])(
   'bounds %s dimensions and preserves Screen aspect',
   (resolution) => {
     const size = captureSize(resolution, { width: 4011, height: 2999 });
@@ -30,6 +30,16 @@ it('bounds work by resolution, FPS and duration, independently of scene profile'
   ).toThrow(/reduce FPS/);
   const spec = validateCapture({ resolution: 'landscape', fps: 60, duration: 30 }, screen);
   expect(spec.width * spec.height * spec.fps * spec.duration).toBe(PIXEL_FRAME_BUDGET);
+});
+it('offers the 4:5 feed size used by Instagram', () => {
+  expect(captureSize('feed', { width: 1, height: 1 })).toEqual({ width: 1080, height: 1350 });
+});
+it('caps MP4 for sharing at 60 FPS and leaves 120 FPS to Automatic', () => {
+  const spec = { width: 1280, height: 720, duration: 4 };
+  expect(() => validateCaptureSpec({ ...spec, fps: 120, format: 'share' })).toThrow(/up to 60 FPS/);
+  expect(() => validateCaptureSpec({ ...spec, fps: 120 })).toThrow(/up to 60 FPS/);
+  expect(validateCaptureSpec({ ...spec, fps: 60, format: 'share' }).fps).toBe(60);
+  expect(validateCaptureSpec({ ...spec, fps: 120, format: 'auto' }).fps).toBe(120);
 });
 it.each([0, NaN, 1.2, 121])('rejects invalid capture duration %s', (duration) => {
   expect(() =>

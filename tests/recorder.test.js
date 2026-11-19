@@ -7,8 +7,12 @@ const mocks = vi.hoisted(() => ({
   render: vi.fn(),
   scene: vi.fn(),
 }));
+const workerState = vi.hoisted(() => ({ notify: null }));
 vi.mock('../src/ui/worker-client.js', () => ({
   WorkerCapture: class {
+    constructor(onState) {
+      workerState.notify = onState;
+    }
     run = mocks.run;
     cancel = mocks.cancel;
   },
@@ -61,10 +65,7 @@ describe('Recorder', () => {
   }
   const options = (overrides = {}) => ({
     document: { rangeMode: 'safe' },
-    format: 'auto',
-    fps: 30,
-    duration: 1,
-    ...overrides,
+    spec: { width: 640, height: 480, format: 'auto', fps: 30, duration: 1, ...overrides },
   });
   beforeEach(() => {
     now = frameId = 0;
@@ -223,8 +224,23 @@ describe('Recorder', () => {
     await expect(recorder.record(options({ format: 'share' }))).rejects.toThrow(
       'H.264/MP4 encoding is unavailable'
     );
+    // The message offers a way forward, not only the failure.
+    await expect(recorder.record(options({ format: 'share' }))).rejects.toThrow(
+      /Chromium-based browsers and Safari.*choose Automatic and convert/
+    );
     expect(canvas.captureStream).not.toHaveBeenCalled();
     expect(download).not.toHaveBeenCalled();
+  });
+  it('names the encoder rejections when H.264 sharing is unavailable', async () => {
+    mocks.run.mockRejectedValue(
+      Object.assign(new Error('No working video encoder supports this capture.'), {
+        code: 'CAPTURE_UNAVAILABLE',
+        details: ['avc1.4d0028: no avcC', 'avc1.42e028: no avcC'],
+      })
+    );
+    await expect(new Recorder(canvas).record(options({ format: 'share' }))).rejects.toThrow(
+      'Encoder reported: avc1.4d0028: no avcC · avc1.42e028: no avcC'
+    );
   });
   it('does not fall back after worker runtime failure', async () => {
     const failure = new Error('Native flush failed');
@@ -268,6 +284,32 @@ describe('Recorder', () => {
     resolve({ codec: 'avc' });
     expect(canvas.captureStream).not.toHaveBeenCalled();
     expect(download).not.toHaveBeenCalled();
+  });
+  it('reports explicit preparing, encoding, finalizing and idle phases', async () => {
+    mocks.run.mockImplementation(async () => {
+      workerState.notify({ type: 'phase', phase: 'probing' });
+      workerState.notify({ type: 'progress', progress: 0.5 });
+      workerState.notify({ type: 'phase', phase: 'finalizing' });
+      return { buffer: new ArrayBuffer(1), mimeType: 'video/mp4', extension: 'mp4', codec: 'avc' };
+    });
+    const onState = vi.fn();
+    await new Recorder(canvas, onState).record(options());
+    expect(onState.mock.calls.map(([state]) => [state.phase, state.progress])).toEqual([
+      ['preparing', 0],
+      ['probing', 0],
+      ['encoding', 0.5],
+      ['finalizing', 1],
+      ['idle', 0],
+    ]);
+    expect(
+      onState.mock.calls.slice(0, -1).every(([state]) => state.recording && !state.fallback)
+    ).toBe(true);
+    expect(onState).toHaveBeenLastCalledWith({
+      recording: false,
+      fallback: false,
+      progress: 0,
+      phase: 'idle',
+    });
   });
   it('rejects invalid dimensions and work budgets before creating a worker', async () => {
     await expect(

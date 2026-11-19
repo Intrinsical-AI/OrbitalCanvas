@@ -174,6 +174,9 @@ describe('document v2', () => {
       readPreferences(memory('{"shortcuts":false,"capture":{"fps":999,"duration":999}}')).capture
     ).toEqual({ format: 'share', resolution: 'screen', fps: 30, duration: 120 });
     expect(readPreferences(memory('{"capture":{"format":"auto"}}')).capture.format).toBe('auto');
+    expect(readPreferences(memory('{"capture":{"resolution":"feed"}}')).capture.resolution).toBe(
+      'feed'
+    );
     expect(readPreferences(memory('{"capture":{"format":"av1"}}')).capture.format).toBe('share');
   });
 });

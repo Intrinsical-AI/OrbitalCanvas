@@ -2,11 +2,20 @@ import { Scene, stepScene } from '../core/scene.js';
 import { Camera } from '../view/camera.js';
 import { createProjector } from '../view/projectors.js';
 import { Renderer } from '../view/renderer.js';
+import { colors } from './theme.js';
 
 export const PIXEL_FRAME_BUDGET = 1920 * 1080 * 60 * 30;
 export const PAYLOAD_LIMIT = 60 * 1024 * 1024;
 export const FILE_LIMIT = 64 * 1024 * 1024;
-const SIZES = { landscape: [1920, 1080], square: [1080, 1080], portrait: [1080, 1920] };
+/** Fixed output sizes; `feed` is Instagram's 4:5 feed ratio, `portrait` 9:16 Reels/Stories/Status. */
+const SIZES = {
+  landscape: [1920, 1080],
+  square: [1080, 1080],
+  feed: [1080, 1350],
+  portrait: [1080, 1920],
+};
+/** Instagram ingests at most 60 FPS and messaging apps re-encode faster video. */
+export const SHARE_MAX_FPS = 60;
 
 export function captureSize(resolution, screen) {
   let width, height;
@@ -63,6 +72,11 @@ export function validateCaptureSpec(options) {
   if (!Number.isInteger(duration) || duration < 1 || duration > limit) {
     throw new Error('Use 1–' + limit + ' seconds, or reduce FPS or resolution.');
   }
+  if (format === 'share' && fps > SHARE_MAX_FPS) {
+    throw new Error(
+      'MP4 for sharing supports up to ' + SHARE_MAX_FPS + ' FPS. Use Automatic for 120 FPS.'
+    );
+  }
   return { width, height, fps, duration, format };
 }
 
@@ -78,10 +92,7 @@ export class CaptureScene {
     this.orbit = document.camera.autoOrbit && document.view === '3d';
     this.projector = createProjector(document.view, this.camera);
     this.renderer = new Renderer(this.context, { width: canvas.width, height: canvas.height });
-    this.theme =
-      document.appearance === 'light'
-        ? { background: '#ffffff', foreground: '#000000' }
-        : { background: '#000000', foreground: '#ffffff' };
+    this.theme = colors(document.appearance);
     this.render(0);
   }
   render(dt) {

@@ -32,7 +32,6 @@ export async function harness() {
       async page({
         source = true,
         viewport = { width: 1280, height: 800 },
-        fallback = false,
         ...contextOptions
       } = {}) {
         if (browserType === firefox) delete contextOptions.hasTouch;
@@ -74,10 +73,6 @@ export async function harness() {
             );
           }
         });
-        if (fallback)
-          await page.addInitScript(() =>
-            Object.defineProperty(window, 'VideoEncoder', { value: undefined, configurable: true })
-          );
         if (source)
           await page.route(/\/src\/main\.js(?:\?.*)?$/, async (route) => {
             const response = await route.fetch();

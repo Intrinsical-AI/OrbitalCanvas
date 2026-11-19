@@ -1,11 +1,4 @@
-import {
-  BufferTarget,
-  canEncodeVideo,
-  CanvasSource,
-  Mp4OutputFormat,
-  Output,
-  WebMOutputFormat,
-} from 'mediabunny';
+import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat } from 'mediabunny';
 import { FILE_LIMIT, PAYLOAD_LIMIT } from './capture.js';
 
 /**
@@ -21,6 +14,23 @@ import { FILE_LIMIT, PAYLOAD_LIMIT } from './capture.js';
 const CODEC_PREFERENCE = ['avc', 'av1', 'vp9', 'vp8'];
 const REFERENCE_PIXELS = 1920 * 1080;
 const BITRATE_FACTOR = { avc: 1, av1: 0.4, vp9: 0.6, vp8: 1.2 };
+/**
+ * Seconds between key frames. Social platforms recommend about two seconds; it also keeps
+ * seeking and thumbnail extraction quick in messaging apps.
+ */
+const KEY_FRAME_INTERVAL = 2;
+
+/**
+ * H.264 profiles tried in order, as `profile_idc` + constraint flags of the codec string.
+ *
+ * Main is the historical default. Software encoders on Linux (OpenH264 in Firefox and
+ * Chromium) only offer Constrained Baseline, and refusing it made "MP4 · H.264 for sharing"
+ * fail there and Automatic fall back to AV1, which WhatsApp and Instagram cannot ingest.
+ * Every profile here plays on the phones those apps target. Baseline and Main share the
+ * Annex A bitrate limits below; High's are higher, so the Main table is conservative for it.
+ */
+const AVC_PROFILES = { main: '4d00', high: '6400', baseline: '42e0' };
+const AVC_PROFILE_ORDER = ['main', 'high', 'baseline'];
 
 // H.264 Annex A: frame size, macroblocks per second and Main-profile bitrate.
 const AVC_LEVELS = [
@@ -78,7 +88,7 @@ const AV1_LEVELS = [
 ];
 
 /** Build one encoding policy for capability checks and the actual encoder. */
-function encodingOptions(canvas, codec, fps) {
+function encodingOptions(canvas, codec, fps, profile = 'main') {
   const { width, height } = canvas;
   if (
     !Number.isInteger(width) ||
@@ -96,6 +106,8 @@ function encodingOptions(canvas, codec, fps) {
       'Capture requires dimensions up to 1920 pixels / Full HD and FPS up to 120.'
     );
   if (!Object.hasOwn(BITRATE_FACTOR, codec)) throw new RangeError('Unknown capture codec.');
+  if (codec === 'avc' && !Object.hasOwn(AVC_PROFILES, profile))
+    throw new RangeError('Unknown H.264 profile.');
 
   const pixels = width * height;
   const bitrate = Math.max(
@@ -116,7 +128,7 @@ function encodingOptions(canvas, codec, fps) {
         bitrate <= entry.maxBitrate
     );
     if (!level) throw new RangeError('Capture exceeds the supported H.264 levels.');
-    fullCodecString = `avc1.4d00${level.level}`;
+    fullCodecString = `avc1.${AVC_PROFILES[profile]}${level.level}`;
   } else if (codec === 'av1') {
     const level = AV1_LEVELS.find(
       (entry) =>
@@ -129,7 +141,12 @@ function encodingOptions(canvas, codec, fps) {
     if (!level) throw new RangeError('Capture exceeds the supported AV1 levels.');
     fullCodecString = `av01.0.${level.level}M.08`;
   }
-  return { bitrate, alpha: 'discard', ...(fullCodecString ? { fullCodecString } : {}) };
+  return {
+    bitrate,
+    alpha: 'discard',
+    keyFrameInterval: KEY_FRAME_INTERVAL,
+    ...(fullCodecString ? { fullCodecString } : {}),
+  };
 }
 
 /** Container to use per codec. */
@@ -141,47 +158,51 @@ const CONTAINER = {
 };
 
 /**
- * Pick the best codec this browser can actually encode at the given canvas size.
+ * @typedef {object} Encoding
+ * @property {string} codec Codec id: `'avc'`, `'av1'`, `'vp9'` or `'vp8'`.
+ * @property {'main'|'high'|'baseline'} [profile] Present for H.264 only.
+ */
+
+/**
+ * Pick the best codec, and for H.264 the first working profile, that this browser can
+ * actually encode at the given canvas size. Pass the result's `profile` on to `encode`.
  *
  * @param {HTMLCanvasElement|OffscreenCanvas} canvas
- * @param {{fps?: number, format?: 'share'|'auto'}} options
- * @returns {Promise<string|null>} Codec id, or null when none is encodable.
+ * @param {{fps?: number, format?: 'share'|'auto',
+ *   onProbeFailure?: (failure: {codec: string, codecString: string, reason: string}) => void}} options
+ *   `onProbeFailure` receives why each rejected configuration failed.
+ * @returns {Promise<Encoding|null>} Null when nothing is encodable.
  */
-export async function selectCodec(canvas, { fps = 30, format = 'share' } = {}) {
+export async function selectEncoding(canvas, { fps = 30, format = 'share', onProbeFailure } = {}) {
   if (format !== 'share' && format !== 'auto') throw new RangeError('Unknown capture format.');
   if (typeof VideoEncoder === 'undefined') return null;
   for (const codec of format === 'share' ? ['avc'] : CODEC_PREFERENCE) {
-    const options = encodingOptions(canvas, codec, fps);
-    // Mediabunny's public probe omits framerate. Check the exact MP4 codec/FPS first,
-    // then retain its real-frame Firefox probe and encoder cleanup.
-    if (
-      options.fullCodecString &&
-      !(
-        await VideoEncoder.isConfigSupported({
-          codec: options.fullCodecString,
-          width: canvas.width,
-          height: canvas.height,
-          bitrate: options.bitrate,
-          alpha: options.alpha,
-          framerate: fps,
-        })
-      ).supported
-    )
-      continue;
-    if (
-      (await canEncodeVideo(codec, {
-        width: canvas.width,
-        height: canvas.height,
-        ...options,
-      })) &&
-      (await probeFrame(canvas, codec, fps, options))
-    )
-      return codec;
+    for (const profile of codec === 'avc' ? AVC_PROFILE_ORDER : [undefined]) {
+      const options = encodingOptions(canvas, codec, fps, profile);
+      const reason = await probeFrame(canvas, codec, fps, options);
+      if (reason === null) return profile ? { codec, profile } : { codec };
+      onProbeFailure?.({ codec, codecString: options.fullCodecString ?? codec, reason });
+    }
   }
   return null;
 }
 
-/** Probe the exact track FPS through the same source/configuration as the final export. */
+/**
+ * Codec-only form of {@link selectEncoding}.
+ *
+ * @param {HTMLCanvasElement|OffscreenCanvas} canvas
+ * @param {{fps?: number, format?: 'share'|'auto'}} [options]
+ * @returns {Promise<string|null>} Codec id, or null when none is encodable.
+ */
+export async function selectCodec(canvas, options) {
+  return (await selectEncoding(canvas, options))?.codec ?? null;
+}
+
+/**
+ * Probe the exact track FPS through the same source/configuration as the final export.
+ *
+ * @returns {Promise<string|null>} Null on success, otherwise why the probe failed.
+ */
 async function probeFrame(canvas, codec, fps, options) {
   const output = new Output({ format: CONTAINER[codec].format(), target: new BufferTarget() });
   let packets = 0;
@@ -197,14 +218,14 @@ async function probeFrame(canvas, codec, fps, options) {
     await output.start();
     await source.add(0, 1 / fps);
     await output.finalize();
-    return packets > 0;
-  } catch {
+    return packets > 0 ? null : 'The encoder produced no output for a test frame.';
+  } catch (error) {
     try {
       await output.cancel();
-    } catch (error) {
-      console.error('Capture probe cleanup failed', error);
+    } catch (cleanupError) {
+      console.error('Capture probe cleanup failed', cleanupError);
     }
-    return false;
+    return String(error?.message || error || 'Unknown encoder error.');
   }
 }
 
@@ -218,6 +239,7 @@ async function probeFrame(canvas, codec, fps, options) {
  * @param {object} options
  * @param {HTMLCanvasElement|OffscreenCanvas} options.canvas
  * @param {string} options.codec
+ * @param {'main'|'high'|'baseline'} [options.profile='main'] H.264 profile from `selectEncoding`.
  * @param {number} options.fps
  * @param {number} options.duration Seconds.
  * @param {(dt: number) => void} options.renderFrame
@@ -228,6 +250,7 @@ async function probeFrame(canvas, codec, fps, options) {
 export async function encode({
   canvas,
   codec,
+  profile = 'main',
   fps,
   duration,
   renderFrame,
@@ -235,7 +258,7 @@ export async function encode({
   onPhase,
   payloadLimit = PAYLOAD_LIMIT,
 }) {
-  const options = encodingOptions(canvas, codec, fps);
+  const options = encodingOptions(canvas, codec, fps, profile);
   const container = CONTAINER[codec];
   const target = new BufferTarget();
   const output = new Output({ format: container.format(), target });

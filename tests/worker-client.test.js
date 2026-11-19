@@ -11,7 +11,7 @@ class Worker {
     workers.push(this);
   }
   send(data) {
-    this.onmessage?.({ data: { jobId: this.postMessage.mock.calls[0][0].jobId, ...data } });
+    this.onmessage?.({ data });
   }
 }
 beforeEach(() => {
@@ -31,29 +31,28 @@ describe('worker capture ownership', () => {
         worker = workers[0];
       worker.send({ type: 'phase', phase });
       const late = worker.onmessage;
-      const jobId = worker.postMessage.mock.calls[0][0].jobId;
       const rejection = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
       task.cancel();
       await rejection;
       expect(worker.terminate).toHaveBeenCalledOnce();
-      expect(task.job).toBeNull();
-      late({ data: { type: 'complete', jobId, result: { buffer: new ArrayBuffer(1) } } });
+      expect(worker.onmessage).toBeNull();
+      late({ data: { type: 'complete', result: { buffer: new ArrayBuffer(1) } } });
       expect(onState).toHaveBeenCalledOnce();
       task.cancel();
       expect(worker.terminate).toHaveBeenCalledOnce();
     }
   );
-  it('ends successful workers and permits a fresh job with a different identity', async () => {
+  it('ends successful workers and ignores their late messages during the next job', async () => {
     const task = new WorkerCapture();
     const first = task.run(request);
     const result = { buffer: new ArrayBuffer(1), codec: 'avc' };
+    const late = workers[0].onmessage;
     workers[0].send({ type: 'complete', result });
     await expect(first).resolves.toBe(result);
     const second = task.run(request);
     expect(workers[0].terminate).toHaveBeenCalledOnce();
-    expect(workers[1].postMessage.mock.calls[0][0].jobId).not.toBe(
-      workers[0].postMessage.mock.calls[0][0].jobId
-    );
+    late({ data: { type: 'complete', result } });
+    expect(workers[1].terminate).not.toHaveBeenCalled();
     const rejection = expect(second).rejects.toMatchObject({ name: 'AbortError' });
     task.cancel();
     await rejection;
@@ -64,11 +63,22 @@ describe('worker capture ownership', () => {
     const first = expect(unavailable).rejects.toMatchObject({ code: 'CAPTURE_UNAVAILABLE' });
     workers[0].send({ type: 'unavailable', message: 'No worker canvas' });
     await first;
+    const detailed = task.run(request);
+    const reported = expect(detailed).rejects.toMatchObject({
+      code: 'CAPTURE_UNAVAILABLE',
+      details: ['avc1.4d0028: rejected'],
+    });
+    workers.at(-1).send({
+      type: 'unavailable',
+      message: 'No encoder',
+      details: ['avc1.4d0028: rejected'],
+    });
+    await reported;
     const pending = task.run(request);
     const failure = expect(pending).rejects.toThrow('flush failed');
-    workers[1].send({ type: 'error', message: 'flush failed' });
+    workers.at(-1).send({ type: 'error', message: 'flush failed' });
     await failure;
-    expect(workers[1].terminate).toHaveBeenCalledOnce();
+    expect(workers.at(-1).terminate).toHaveBeenCalledOnce();
   });
   it('treats worker script failures as errors without hiding them behind fallback', async () => {
     const task = new WorkerCapture(),

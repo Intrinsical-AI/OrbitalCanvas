@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { encode, selectCodec } from '../src/ui/webcodecs-export.js';
+import { encode, selectCodec, selectEncoding } from '../src/ui/webcodecs-export.js';
 
 const mocks = vi.hoisted(() => ({
   start: vi.fn(),
@@ -7,12 +7,8 @@ const mocks = vi.hoisted(() => ({
   finalize: vi.fn(),
   cancel: vi.fn(),
 }));
-const packets = vi.hoisted(() => ({ notify: null }));
-const codecMocks = vi.hoisted(() => ({
-  canEncodeVideo: vi.fn(),
-  isConfigSupported: vi.fn(),
-  sourceOptions: [],
-}));
+const packets = vi.hoisted(() => ({ notify: null, emit: true }));
+const codecMocks = vi.hoisted(() => ({ accept: vi.fn(), sources: [], tracks: [] }));
 
 vi.mock('mediabunny', () => ({
   BufferTarget: class {
@@ -20,13 +16,16 @@ vi.mock('mediabunny', () => ({
   },
   CanvasSource: class {
     constructor(canvas, options) {
+      this.canvas = canvas;
       this.options = options;
       packets.notify = options.onEncodedPacket;
-      codecMocks.sourceOptions.push(options);
+      codecMocks.sources.push(this);
     }
     async add(...args) {
+      if (!codecMocks.accept(this.options.codec, this.options.fullCodecString))
+        throw new Error('Unsupported encoder');
       await mocks.add(...args);
-      this.options.onEncodedPacket({ data: new Uint8Array([1]) });
+      if (packets.emit) this.options.onEncodedPacket({ data: new Uint8Array([1]) });
     }
   },
   Output: class {
@@ -36,7 +35,9 @@ vi.mock('mediabunny', () => ({
     start = mocks.start;
     finalize = mocks.finalize;
     cancel = mocks.cancel;
-    addVideoTrack() {}
+    addVideoTrack(source, metadata) {
+      codecMocks.tracks.push({ source, metadata });
+    }
   },
   Mp4OutputFormat: class {
     mimeType = 'video/mp4';
@@ -44,16 +45,15 @@ vi.mock('mediabunny', () => ({
   WebMOutputFormat: class {
     mimeType = 'video/webm';
   },
-  canEncodeVideo: codecMocks.canEncodeVideo,
 }));
 
 describe('WebCodecs export', () => {
   beforeEach(() => {
     for (const fn of Object.values(mocks)) fn.mockReset().mockResolvedValue(undefined);
-    codecMocks.canEncodeVideo.mockReset().mockResolvedValue(true);
-    codecMocks.isConfigSupported.mockReset().mockResolvedValue({ supported: true });
-    codecMocks.sourceOptions.length = 0;
-    vi.stubGlobal('VideoEncoder', { isConfigSupported: codecMocks.isConfigSupported });
+    codecMocks.accept.mockReset().mockReturnValue(true);
+    codecMocks.sources.length = codecMocks.tracks.length = 0;
+    packets.emit = true;
+    vi.stubGlobal('VideoEncoder', class {});
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -68,62 +68,122 @@ describe('WebCodecs export', () => {
       ...overrides,
     };
   }
+  const triedCodecs = () => codecMocks.sources.map((source) => source.options.codec);
+  const acceptOnly = (codec) =>
+    codecMocks.accept.mockImplementation((candidate) => candidate === codec);
 
   it('defaults to H.264 MP4 without falling through to another codec', async () => {
-    codecMocks.canEncodeVideo.mockResolvedValue(false);
+    codecMocks.accept.mockReturnValue(false);
     expect(await selectCodec(options().canvas)).toBeNull();
-    expect(codecMocks.canEncodeVideo).toHaveBeenCalledOnce();
-    expect(codecMocks.canEncodeVideo).toHaveBeenCalledWith('avc', expect.any(Object));
-    expect(codecMocks.isConfigSupported).toHaveBeenCalledOnce();
-  });
-
-  it('rejects H.264 at the requested FPS before the real-frame capability probe', async () => {
-    codecMocks.isConfigSupported.mockResolvedValue({ supported: false });
-    expect(await selectCodec(options().canvas, { fps: 60 })).toBeNull();
-    expect(codecMocks.canEncodeVideo).not.toHaveBeenCalled();
-    expect(codecMocks.isConfigSupported).toHaveBeenCalledWith(
-      expect.objectContaining({
-        codec: 'avc1.4d002a',
-        framerate: 60,
-        bitrate: 12_000_000,
-      })
-    );
+    // Main, High and Constrained Baseline, but never another codec.
+    expect(triedCodecs()).toEqual(['avc', 'avc', 'avc']);
+    expect(mocks.cancel).toHaveBeenCalledTimes(3);
   });
 
   it('keeps codec fallthrough available only in automatic mode', async () => {
-    codecMocks.canEncodeVideo.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    acceptOnly('av1');
     expect(await selectCodec(options().canvas, { fps: 60, format: 'auto' })).toBe('av1');
-    expect(codecMocks.canEncodeVideo.mock.calls.map(([codec]) => codec)).toEqual(['avc', 'av1']);
+    expect(triedCodecs()).toEqual(['avc', 'avc', 'avc', 'av1']);
+    expect(mocks.cancel).toHaveBeenCalledTimes(3);
   });
 
   it('falls through unsupported MP4 configurations to automatic WebM', async () => {
-    codecMocks.isConfigSupported.mockResolvedValue({ supported: false });
+    acceptOnly('vp9');
     expect(await selectCodec(options().canvas, { format: 'auto' })).toBe('vp9');
-    expect(codecMocks.canEncodeVideo).toHaveBeenCalledOnce();
-    expect(codecMocks.canEncodeVideo).toHaveBeenCalledWith(
-      'vp9',
-      expect.objectContaining({
-        bitrate: 3_600_000,
-        alpha: 'discard',
-      })
-    );
+    expect(triedCodecs()).toEqual(['avc', 'avc', 'avc', 'av1', 'vp9']);
+    expect(codecMocks.sources.at(-1).options).toMatchObject({
+      bitrate: 3_600_000,
+      alpha: 'discard',
+    });
+    expect(mocks.cancel).toHaveBeenCalledTimes(4);
   });
 
   it('returns no codec when neither MP4 nor WebM can be encoded', async () => {
-    codecMocks.canEncodeVideo.mockResolvedValue(false);
+    codecMocks.accept.mockReturnValue(false);
     expect(await selectCodec(options().canvas, { format: 'auto' })).toBeNull();
-    expect(codecMocks.canEncodeVideo.mock.calls.map(([codec]) => codec)).toEqual([
-      'avc',
-      'av1',
-      'vp9',
-      'vp8',
-    ]);
+    expect(triedCodecs()).toEqual(['avc', 'avc', 'avc', 'av1', 'vp9', 'vp8']);
+    expect(mocks.cancel).toHaveBeenCalledTimes(6);
+  });
+
+  describe('H.264 profile fallback', () => {
+    const triedStrings = () => codecMocks.sources.map((source) => source.options.fullCodecString);
+    const acceptProfile = (prefix) =>
+      codecMocks.accept.mockImplementation(
+        (codec, string) => codec === 'avc' && string.startsWith(prefix)
+      );
+
+    it('falls back to Constrained Baseline when only OpenH264-style encoders exist', async () => {
+      acceptProfile('avc1.42e0');
+      expect(await selectEncoding(options().canvas)).toEqual({
+        codec: 'avc',
+        profile: 'baseline',
+      });
+      expect(triedStrings()).toEqual(['avc1.4d0028', 'avc1.640028', 'avc1.42e028']);
+      // selectCodec keeps its string contract.
+      codecMocks.sources.length = 0;
+      expect(await selectCodec(options().canvas)).toBe('avc');
+    });
+
+    it('reports why each rejected H.264 profile failed', async () => {
+      codecMocks.accept.mockReturnValue(false);
+      const onProbeFailure = vi.fn();
+      expect(await selectEncoding(options().canvas, { onProbeFailure })).toBeNull();
+      expect(onProbeFailure.mock.calls.map(([failure]) => failure)).toEqual(
+        ['avc1.4d0028', 'avc1.640028', 'avc1.42e028'].map((codecString) => ({
+          codec: 'avc',
+          codecString,
+          reason: 'Unsupported encoder',
+        }))
+      );
+    });
+
+    it('reports a probe that finalized without output', async () => {
+      packets.emit = false;
+      const onProbeFailure = vi.fn();
+      await selectEncoding(options().canvas, { format: 'auto', onProbeFailure });
+      expect(onProbeFailure).toHaveBeenLastCalledWith({
+        codec: 'vp8',
+        codecString: 'vp8',
+        reason: 'The encoder produced no output for a test frame.',
+      });
+    });
+
+    it('prefers Main and stops probing once it works', async () => {
+      expect(await selectEncoding(options().canvas)).toEqual({ codec: 'avc', profile: 'main' });
+      expect(triedStrings()).toEqual(['avc1.4d0028']);
+    });
+
+    it('tries every H.264 profile before automatic mode leaves MP4 · H.264', async () => {
+      acceptOnly('av1');
+      expect(await selectEncoding(options().canvas, { format: 'auto' })).toEqual({
+        codec: 'av1',
+      });
+      expect(triedCodecs()).toEqual(['avc', 'avc', 'avc', 'av1']);
+    });
+
+    it('encodes with the profile the probe selected', async () => {
+      await encode(options({ codec: 'avc', profile: 'baseline', fps: 60, duration: 1 / 60 }));
+      expect(codecMocks.sources.at(-1).options.fullCodecString).toBe('avc1.42e02a');
+    });
+
+    it('rejects an unknown H.264 profile', async () => {
+      await expect(encode(options({ codec: 'avc', profile: 'extended' }))).rejects.toThrow(
+        'profile'
+      );
+    });
+  });
+
+  it('places a key frame every two seconds for every codec', async () => {
+    for (const codec of ['avc', 'av1', 'vp9', 'vp8']) {
+      await encode(options({ codec, duration: 1 / 30 }));
+      expect(codecMocks.sources.at(-1).options.keyFrameInterval).toBe(2);
+    }
   });
 
   it('returns no codec without WebCodecs', async () => {
     vi.stubGlobal('VideoEncoder', undefined);
     expect(await selectCodec(options().canvas)).toBeNull();
-    expect(codecMocks.canEncodeVideo).not.toHaveBeenCalled();
+    expect(codecMocks.sources).toHaveLength(0);
   });
 
   it.each([
@@ -136,31 +196,28 @@ describe('WebCodecs export', () => {
     ['av1', 60, 'av01.0.09M.08', 4_800_000],
     ['av1', 120, 'av01.0.12M.08', 9_600_000],
   ])(
-    'probes and encodes 1080p %s at %i FPS with the same level and bitrate',
+    'probes and encodes 1080p %s at %i FPS with the same policy',
     async (codec, fps, fullCodecString, bitrate) => {
-      codecMocks.canEncodeVideo.mockImplementation(async (candidate) => candidate === codec);
+      acceptOnly(codec);
       const input = options({ codec, fps, duration: 1 / fps });
       expect(await selectCodec(input.canvas, { fps, format: 'auto' })).toBe(codec);
+      const probe = codecMocks.sources.at(-1);
       const result = await encode(input);
-      const expected = { fullCodecString, bitrate, alpha: 'discard' };
-      expect(codecMocks.canEncodeVideo).toHaveBeenCalledWith(codec, {
-        width: 1920,
-        height: 1080,
-        ...expected,
-      });
-      expect(codecMocks.sourceOptions.at(-1)).toEqual({
-        codec,
-        ...expected,
-        onEncodedPacket: expect.any(Function),
-      });
-      expect(codecMocks.isConfigSupported).toHaveBeenCalledWith({
-        codec: fullCodecString,
-        width: 1920,
-        height: 1080,
-        bitrate,
-        alpha: 'discard',
-        framerate: fps,
-      });
+      const output = codecMocks.sources.at(-1);
+      for (const source of [probe, output]) {
+        expect(source.canvas).toBe(input.canvas);
+        expect(source.options).toEqual({
+          codec,
+          fullCodecString,
+          bitrate,
+          alpha: 'discard',
+          keyFrameInterval: 2,
+          onEncodedPacket: expect.any(Function),
+        });
+        expect(codecMocks.tracks.find((track) => track.source === source).metadata).toEqual({
+          frameRate: fps,
+        });
+      }
       expect(result.extension).toBe('mp4');
       expect(result.mimeType).toBe('video/mp4');
     }
@@ -170,19 +227,11 @@ describe('WebCodecs export', () => {
     ['avc', 'avc1.4d002a'],
     ['av1', 'av01.0.09M.08'],
   ])('uses the same throughput level for portrait 1080p60 %s', async (codec, fullCodecString) => {
-    codecMocks.canEncodeVideo.mockImplementation(async (candidate) => candidate === codec);
+    acceptOnly(codec);
     const canvas = { width: 1080, height: 1920 };
     expect(await selectCodec(canvas, { fps: 60, format: 'auto' })).toBe(codec);
     await encode(options({ canvas, codec, fps: 60, duration: 1 / 60 }));
-    expect(codecMocks.sourceOptions.at(-1).fullCodecString).toBe(fullCodecString);
-    expect(codecMocks.canEncodeVideo).toHaveBeenCalledWith(
-      codec,
-      expect.objectContaining({
-        width: 1080,
-        height: 1920,
-        fullCodecString,
-      })
-    );
+    expect(codecMocks.sources.at(-1).options.fullCodecString).toBe(fullCodecString);
   });
 
   it.each([
@@ -191,12 +240,7 @@ describe('WebCodecs export', () => {
     [120, 'avc1.4d0020'],
   ])('uses a lower H.264 level for 640×480 at %i FPS', async (fps, fullCodecString) => {
     await selectCodec({ width: 640, height: 480 }, { fps });
-    expect(codecMocks.canEncodeVideo).toHaveBeenCalledWith(
-      'avc',
-      expect.objectContaining({
-        fullCodecString,
-      })
-    );
+    expect(codecMocks.sources.at(-1).options.fullCodecString).toBe(fullCodecString);
   });
 
   it.each([
@@ -204,24 +248,14 @@ describe('WebCodecs export', () => {
     [1280, 720, 30, 'av01.0.05M.08'],
     [1280, 720, 60, 'av01.0.08M.08'],
   ])('scales AV1 levels for %i×%i at %i FPS', async (width, height, fps, fullCodecString) => {
-    codecMocks.canEncodeVideo.mockImplementation(async (candidate) => candidate === 'av1');
+    acceptOnly('av1');
     expect(await selectCodec({ width, height }, { fps, format: 'auto' })).toBe('av1');
-    expect(codecMocks.canEncodeVideo).toHaveBeenCalledWith(
-      'av1',
-      expect.objectContaining({
-        fullCodecString,
-      })
-    );
+    expect(codecMocks.sources.at(-1).options.fullCodecString).toBe(fullCodecString);
   });
 
   it('accounts for the H.264 per-dimension macroblock constraint', async () => {
     await selectCodec({ width: 1920, height: 80 });
-    expect(codecMocks.canEncodeVideo).toHaveBeenCalledWith(
-      'avc',
-      expect.objectContaining({
-        fullCodecString: 'avc1.4d001f',
-      })
-    );
+    expect(codecMocks.sources.at(-1).options.fullCodecString).toBe('avc1.4d001f');
   });
 
   it.each([
@@ -231,14 +265,13 @@ describe('WebCodecs export', () => {
   ])('rejects dimensions outside the capture policy before probing or encoding', async (canvas) => {
     await expect(selectCodec(canvas)).rejects.toThrow('Full HD');
     await expect(encode(options({ canvas }))).rejects.toThrow('Full HD');
-    expect(codecMocks.canEncodeVideo).not.toHaveBeenCalled();
-    expect(codecMocks.sourceOptions).toHaveLength(0);
+    expect(codecMocks.sources).toHaveLength(0);
   });
 
   it('rejects unsupported FPS and unknown output modes', async () => {
     await expect(selectCodec(options().canvas, { fps: 121 })).rejects.toThrow('FPS');
     await expect(selectCodec(options().canvas, { format: 'other' })).rejects.toThrow('format');
-    expect(codecMocks.canEncodeVideo).not.toHaveBeenCalled();
+    expect(codecMocks.sources).toHaveLength(0);
   });
 
   it('advances and timestamps exactly duration × fps frames', async () => {
@@ -288,16 +321,30 @@ describe('WebCodecs export', () => {
     expect(onPhase).toHaveBeenCalledWith('finalizing');
   });
 
-  it('closes a failed exact-FPS probe and tries the next automatic candidate', async () => {
-    mocks.add.mockRejectedValueOnce(new Error('Requested FPS is unsupported'));
-    expect(await selectCodec(options().canvas, { fps: 120, format: 'auto' })).toBe('av1');
-    expect(mocks.cancel).toHaveBeenCalledOnce();
-    expect(codecMocks.sourceOptions.map((options) => options.codec)).toEqual(['avc', 'av1']);
-    expect(mocks.add).toHaveBeenLastCalledWith(0, 1 / 120);
+  it.each(['start', 'add', 'finalize'])(
+    'closes a failed probe after %s and tries the next candidate',
+    async (phase) => {
+      mocks[phase].mockRejectedValueOnce(new Error('Requested capture is unsupported'));
+      // The next candidate after H.264 Main is H.264 High, before any other codec.
+      expect(await selectEncoding(options().canvas, { fps: 120, format: 'auto' })).toEqual({
+        codec: 'avc',
+        profile: 'high',
+      });
+      expect(mocks.cancel).toHaveBeenCalledOnce();
+      expect(triedCodecs()).toEqual(['avc', 'avc']);
+      expect(mocks.add).toHaveBeenLastCalledWith(0, 1 / 120);
+    }
+  );
+
+  it('rejects a finalized probe that emitted no packets', async () => {
+    packets.emit = false;
+    expect(await selectCodec(options().canvas)).toBeNull();
+    // One finalized, packet-less probe per H.264 profile.
+    expect(mocks.finalize).toHaveBeenCalledTimes(3);
   });
 
   it('probes VP9 and VP8 with an actual frame and flush at the requested FPS', async () => {
-    codecMocks.canEncodeVideo.mockImplementation(async (codec) => codec === 'vp8');
+    acceptOnly('vp8');
     expect(await selectCodec(options().canvas, { fps: 120, format: 'auto' })).toBe('vp8');
     expect(mocks.add).toHaveBeenCalledWith(0, 1 / 120);
     expect(mocks.finalize).toHaveBeenCalledOnce();
