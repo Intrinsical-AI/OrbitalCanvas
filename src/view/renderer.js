@@ -28,6 +28,14 @@ const GHOST_SWEEP_SECONDS = 0.5;
 const GHOST_NUDGE = 10 / 255;
 
 /**
+ * Glow blur in logical units, so it keeps its size relative to the artwork. Canvas
+ * `shadowBlur` is measured in device pixels and ignores the current transform, so each frame
+ * converts it with the logical scale and the viewport's device pixel ratio. A 720-pixel
+ * artwork at DPR 1 blurs by exactly 16px.
+ */
+export const GLOW_BLUR = 16;
+
+/**
  * @typedef {import('./projectors.js').Projected & {opacity: number, depthCue: number}} Slot
  *   `opacity` is the ring's fade; `depthCue` is the 3D depth attenuation, 1 in 2D.
  */
@@ -62,6 +70,8 @@ export class Renderer {
     this.chordBuckets = Array.from({ length: CHORD_LEVELS }, () => []);
     /** Reused argument, consumed synchronously by the shape tracer. */
     this.shapeState = { sx: 0, sy: 0, radius: 0, time: 0, pixelScale: 1 };
+    /** Device pixels per logical unit for the current frame. */
+    this.deviceScale = 1;
     this.sweepElapsed = 0;
   }
 
@@ -83,6 +93,8 @@ export class Renderer {
     const scale = Math.min(frame.width, frame.height) / 720;
     projector.configure({ width: frame.width / scale, height: frame.height / scale });
     this.shapeState.pixelScale = scale;
+    // Viewports without a `dpr` (detached capture canvases) draw 1:1 in device pixels.
+    this.deviceScale = scale * (this.viewport.dpr ?? 1);
     this.ctx.save();
     this.ctx.translate(frame.x, frame.y);
     this.ctx.scale(scale, scale);
@@ -174,7 +186,7 @@ export class Renderer {
     ctx.fillStyle = color;
     if (config.glow) {
       ctx.shadowColor = color;
-      ctx.shadowBlur = 16;
+      ctx.shadowBlur = GLOW_BLUR * this.deviceScale;
     }
 
     shapeState.time = scene.time;

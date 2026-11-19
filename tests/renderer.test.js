@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Scene } from '../src/core/scene.js';
 import { Camera } from '../src/view/camera.js';
 import { createProjector } from '../src/view/projectors.js';
-import { ALPHA_LEVELS, CHORD_LEVELS, Renderer } from '../src/view/renderer.js';
+import { ALPHA_LEVELS, CHORD_LEVELS, GLOW_BLUR, Renderer } from '../src/view/renderer.js';
 import { getShape } from '../src/view/shapes.js';
 
 const THEME = { background: '#000000', foreground: '#ffffff', trailAlpha: 0.1 };
@@ -154,6 +154,32 @@ describe('Renderer', () => {
     expect(Math.min(...alphas)).toBeGreaterThanOrEqual(
       (chordAlpha * Math.ceil(0.4 * CHORD_LEVELS)) / CHORD_LEVELS - 1e-12
     );
+  });
+
+  it('scales glow with the artwork, display density and export size', () => {
+    // `shadowBlur` ignores the canvas transform, so a fixed value would shrink relative to
+    // the artwork on HiDPI screens and in larger exports.
+    const blurFor = (frame, glow = true) => {
+      const scene = new Scene({ spawnMode: 'static', ringCount: 1, numPoints: 4, glow });
+      const ctx = fakeContext();
+      const blurs = [];
+      Object.defineProperty(ctx, 'shadowBlur', {
+        set(value) {
+          blurs.push(value);
+        },
+      });
+      new Renderer(ctx, frame).render(scene, createProjector('2d', new Camera()), THEME);
+      return blurs;
+    };
+    expect(blurFor({ width: 960, height: 720 })).toEqual([GLOW_BLUR]);
+    // Same CSS size on a 2x display: twice the device pixels, so twice the blur.
+    expect(blurFor({ width: 960, height: 720, dpr: 2 })).toEqual([GLOW_BLUR * 2]);
+    // Half the CSS size at 2x is the same device frame, so the same blur.
+    expect(blurFor({ width: 480, height: 360, dpr: 2 })).toEqual([GLOW_BLUR]);
+    // Detached capture canvases have no DPR: a 1080-pixel short side is 1.5x the reference.
+    expect(blurFor({ width: 1920, height: 1080 })).toEqual([GLOW_BLUR * 1.5]);
+    expect(blurFor({ width: 1080, height: 1920 })).toEqual([GLOW_BLUR * 1.5]);
+    expect(blurFor({ width: 960, height: 720 }, false)).toEqual([]);
   });
 
   it('draws one chord per particle', () => {
