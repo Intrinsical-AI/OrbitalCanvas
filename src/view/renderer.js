@@ -11,22 +11,25 @@ const DEPTH_ALPHA_MAX = 1;
  */
 export const ALPHA_LEVELS = 16;
 
-/** Chords touching a fading ring are stroked in this many opacity levels. */
-const CHORD_LEVELS = 4;
+/**
+ * Chords are stroked in this many opacity levels. Fading rings and, in 3D, the depth cue
+ * spread chords across levels; eight keeps the depth gradient smooth at eight strokes at most.
+ */
+export const CHORD_LEVELS = 8;
 
 /**
  * The translucent trail fill stalls short of the background once a pixel is close enough that
  * the per-frame change rounds to zero. Chromium's rounding lets a fade to black converge, but
  * a fade to white sticks: at trail alpha 0.02 whole trails stay ~50 levels grey forever.
- * Every `GHOST_SWEEP_FRAMES` frames an additive fill of the background at `GHOST_NUDGE`
+ * Every half-second an additive fill of the background at `GHOST_NUDGE`
  * steps stalled pixels up to it. Against black the additive fill adds nothing.
  */
 const GHOST_SWEEP_SECONDS = 0.5;
 const GHOST_NUDGE = 10 / 255;
 
 /**
- * @typedef {import('./projectors.js').Projected & {opacity: number}} Slot
- *   `opacity` is the ring's fade.
+ * @typedef {import('./projectors.js').Projected & {opacity: number, depthCue: number}} Slot
+ *   `opacity` is the ring's fade; `depthCue` is the 3D depth attenuation, 1 in 2D.
  */
 
 /**
@@ -57,7 +60,7 @@ export class Renderer {
     this.buckets = Array.from({ length: ALPHA_LEVELS }, () => []);
     /** Chord endpoint pool indices per opacity level, as flat pairs. @type {number[][]} */
     this.chordBuckets = Array.from({ length: CHORD_LEVELS }, () => []);
-    /** Reused shape argument; shape.trace() consumes it synchronously. */
+    /** Reused argument, consumed synchronously by the shape tracer. */
     this.shapeState = { sx: 0, sy: 0, radius: 0, time: 0, pixelScale: 1 };
     this.sweepElapsed = 0;
   }
@@ -70,8 +73,7 @@ export class Renderer {
    * @param {{background: string, foreground: string}} theme
    */
   render(scene, projector, theme, dt = 0) {
-    this.sceneHalfLife = scene.config.trailHalfLife;
-    this.#drawBackground(theme, dt);
+    this.#drawBackground(theme.background, scene.config.trailHalfLife, dt);
     const frame = this.viewport.frame ?? {
       x: 0,
       y: 0,
@@ -93,15 +95,15 @@ export class Renderer {
   /**
    * Time-based translucent fill. Longer half-life leaves longer motion trails.
    *
-   * @param {{background: string}} theme
+   * @param {string} background
    */
-  #drawBackground(theme, dt) {
+  #drawBackground(background, halfLife, dt) {
     const { ctx, viewport } = this;
     this.sweepElapsed += dt;
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = theme.background;
-    ctx.globalAlpha = trailOpacity(this.sceneHalfLife ?? 0, dt);
+    ctx.fillStyle = background;
+    ctx.globalAlpha = trailOpacity(halfLife, dt);
     ctx.fillRect(0, 0, viewport.width, viewport.height);
     if (this.sweepElapsed + 1e-9 >= GHOST_SWEEP_SECONDS) {
       ctx.globalCompositeOperation = 'lighter';
@@ -136,18 +138,18 @@ export class Renderer {
     scene.forEachParticle((position, ring) => {
       let slot = this.pool[i];
       if (!slot) {
-        slot = { ...createProjected(), opacity: 1 };
+        slot = { ...createProjected(), opacity: 1, depthCue: 1 };
         this.pool[i] = slot;
       }
       i += 1;
       projector.project(position, slot);
       slot.opacity = ring.opacity;
-
-      let alpha = ring.opacity;
+      slot.depthCue = 1;
       if (depthCue) {
         const t = Math.min(1, Math.max(0, (slot.depth + extent) / (2 * extent)));
-        alpha *= DEPTH_ALPHA_MIN + (DEPTH_ALPHA_MAX - DEPTH_ALPHA_MIN) * t;
+        slot.depthCue = DEPTH_ALPHA_MIN + (DEPTH_ALPHA_MAX - DEPTH_ALPHA_MIN) * t;
       }
+      const alpha = ring.opacity * slot.depthCue;
       if (!slot.visible || alpha <= 0.01 || size * slot.scale * this.shapeState.pixelScale <= 0.05)
         return;
       // Level k holds alphas in (k / L, (k + 1) / L] and is filled at its upper edge, so a
@@ -165,7 +167,7 @@ export class Renderer {
   #drawParticles(scene, theme) {
     const { ctx, shapeState } = this;
     const { config } = scene;
-    const shape = getShape(config.shape);
+    const trace = getShape(config.shape);
 
     ctx.save();
     const color = config.color === 'auto' ? theme.foreground : config.color;
@@ -185,7 +187,7 @@ export class Renderer {
         shapeState.sx = p.sx;
         shapeState.sy = p.sy;
         shapeState.radius = config.size * p.scale;
-        shape.trace(ctx, shapeState);
+        trace(ctx, shapeState);
       }
       ctx.fill();
     }
@@ -202,8 +204,10 @@ export class Renderer {
    * live particle count, so a ring spawning or being removed does not reshuffle every chord;
    * the pattern changes only when the frame counter does.
    *
-   * Chords are stroked in one path per opacity level: a single stroke unless a ring is
-   * fading, in which case its chords fade with it.
+   * Chords are stroked in one path per opacity level. A chord takes the lower fade of its
+   * two rings, so it vanishes with either, times the mean depth cue of its endpoints, so in
+   * 3D distant chords recede exactly like distant particles. In 2D with no ring fading,
+   * every chord shares one level and one stroke.
    *
    * @param {import('../core/scene.js').Scene} scene
    * @param {{foreground: string}} theme
@@ -239,7 +243,7 @@ export class Renderer {
       const pa = this.pool[a];
       const pb = this.pool[b];
       if (!pa.visible || !pb.visible) continue;
-      const opacity = Math.min(pa.opacity, pb.opacity);
+      const opacity = Math.min(pa.opacity, pb.opacity) * 0.5 * (pa.depthCue + pb.depthCue);
       if (opacity <= 0) continue;
       const bucket =
         this.chordBuckets[Math.min(CHORD_LEVELS, Math.ceil(opacity * CHORD_LEVELS)) - 1];

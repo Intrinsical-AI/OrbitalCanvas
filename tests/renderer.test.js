@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { Scene } from '../src/core/scene.js';
 import { Camera } from '../src/view/camera.js';
 import { createProjector } from '../src/view/projectors.js';
-import { ALPHA_LEVELS, Renderer } from '../src/view/renderer.js';
-import { getShape, ICOSAHEDRON_VERTICES } from '../src/view/shapes.js';
+import { ALPHA_LEVELS, CHORD_LEVELS, Renderer } from '../src/view/renderer.js';
+import { getShape } from '../src/view/shapes.js';
 
 const THEME = { background: '#000000', foreground: '#ffffff', trailAlpha: 0.1 };
 
@@ -127,10 +127,33 @@ describe('Renderer', () => {
     }
   });
 
-  it('strokes all chords in a single path when no ring is fading', () => {
-    const { ctx } = renderOnce({ ringCount: 3, numPoints: 24, shape: 'disc' });
+  it('strokes all chords in a single path in 2D when no ring is fading', () => {
+    const { ctx } = renderOnce({ ringCount: 3, numPoints: 24, shape: 'disc' }, '2d');
     expect(ctx.calls.stroke).toBe(1);
     expect(ctx.calls.lineTo.length).toBeGreaterThan(50);
+  });
+
+  it('bounds 3D chord strokes by the opacity levels', () => {
+    const { ctx } = renderOnce({ ringCount: 3, numPoints: 24, shape: 'disc' });
+    expect(ctx.calls.stroke).toBeGreaterThan(1);
+    expect(ctx.calls.stroke).toBeLessThanOrEqual(CHORD_LEVELS);
+    expect(ctx.calls.lineTo.length).toBeGreaterThan(50);
+  });
+
+  it('dims 3D chords with depth, never below the particle depth floor', () => {
+    const scene = new Scene({ spawnMode: 'static', ringCount: 4, numPoints: 24, shape: 'disc' });
+    const ctx = fakeContext();
+    const alphas = [];
+    ctx.stroke = () => alphas.push(ctx.globalAlpha);
+    new Renderer(ctx, viewport).render(scene, createProjector('3d', new Camera()), THEME);
+    const { chordAlpha } = scene.config;
+    // Nothing is fading, so every level below full strength comes from the depth cue alone,
+    // whose floor is 0.4: no chord may fall below the level containing 0.4.
+    expect(Math.min(...alphas)).toBeLessThan(chordAlpha);
+    expect(Math.max(...alphas)).toBeLessThanOrEqual(chordAlpha);
+    expect(Math.min(...alphas)).toBeGreaterThanOrEqual(
+      (chordAlpha * Math.ceil(0.4 * CHORD_LEVELS)) / CHORD_LEVELS - 1e-12
+    );
   });
 
   it('draws one chord per particle', () => {
@@ -155,9 +178,12 @@ describe('Renderer', () => {
       ctx.calls.moveTo.length = 0;
       ctx.calls.lineTo.length = 0;
       renderer.render(scene, projector, THEME);
-      // At t=0 the chord pattern links each particle to its successor.
-      expect(chordStarts(ctx)).toEqual(expected);
-      expect(ctx.calls.lineTo).toEqual([...expected.slice(1), expected[0]]);
+      // At t=0 the chord pattern links each particle to its successor. Chords are grouped
+      // by opacity level, so compare the set of segments rather than their draw order.
+      const segments = (starts, ends) => starts.map((a, k) => `${a}>${ends[k]}`).sort();
+      expect(segments(chordStarts(ctx), ctx.calls.lineTo)).toEqual(
+        segments(expected, [...expected.slice(1), expected[0]])
+      );
     }
   });
 
@@ -370,37 +396,29 @@ describe('Renderer', () => {
 });
 
 describe('shapes', () => {
-  it('normalises the icosahedron vertices once, at module scope', () => {
-    expect(ICOSAHEDRON_VERTICES).toHaveLength(12);
-    for (const [x, y, z] of ICOSAHEDRON_VERTICES) {
-      expect(Math.hypot(x, y, z)).toBeCloseTo(1, 12);
+  it('rejects unknown shape ids, including object prototype properties', () => {
+    for (const id of ['cube', 'toString', '__proto__']) {
+      expect(() => getShape(id)).toThrow(`Unknown particle shape "${id}"`);
     }
-    expect(Object.isFrozen(ICOSAHEDRON_VERTICES)).toBe(true);
-  });
-
-  it('resolves registered shapes and rejects unknown ones', () => {
-    expect(getShape('disc').id).toBe('disc');
-    expect(getShape('icosahedron').id).toBe('icosahedron');
-    expect(() => getShape('cube')).toThrow(/Unknown particle shape "cube"/);
   });
 
   it('traces the icosahedron as twelve sub-discs without filling', () => {
     const ctx = fakeContext();
-    getShape('icosahedron').trace(ctx, { sx: 100, sy: 100, radius: 4, time: 0, pixelScale: 1 });
+    getShape('icosahedron')(ctx, { sx: 100, sy: 100, radius: 4, time: 0, pixelScale: 1 });
     expect(ctx.calls.arc).toHaveLength(12);
     expect(ctx.calls.fill).toBe(0);
   });
 
   it('collapses a sub-pixel icosahedron cluster into one disc', () => {
     const ctx = fakeContext();
-    getShape('icosahedron').trace(ctx, { sx: 100, sy: 100, radius: 0.5, time: 0, pixelScale: 1 });
+    getShape('icosahedron')(ctx, { sx: 100, sy: 100, radius: 0.5, time: 0, pixelScale: 1 });
     expect(ctx.calls.arc).toEqual([[100, 100, 0.9]]);
   });
 
   it('tumbles the icosahedron with time', () => {
     const at = (time) => {
       const ctx = fakeContext();
-      getShape('icosahedron').trace(ctx, { sx: 0, sy: 0, radius: 4, time, pixelScale: 1 });
+      getShape('icosahedron')(ctx, { sx: 0, sy: 0, radius: 4, time, pixelScale: 1 });
       return ctx.calls.arc;
     };
     expect(at(1)).not.toEqual(at(0));
@@ -409,7 +427,7 @@ describe('shapes', () => {
 
   it('traces a disc as one arc without filling', () => {
     const ctx = fakeContext();
-    getShape('disc').trace(ctx, { sx: 10, sy: 20, radius: 3, time: 0, pixelScale: 1 });
+    getShape('disc')(ctx, { sx: 10, sy: 20, radius: 3, time: 0, pixelScale: 1 });
     expect(ctx.calls.arc).toEqual([[10, 20, 3]]);
     expect(ctx.calls.fill).toBe(0);
   });
