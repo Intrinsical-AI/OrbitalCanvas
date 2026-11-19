@@ -26,6 +26,16 @@ try {
     );
   await page.reload();
   await page.waitForFunction(() => Boolean(window.smokeApp));
+  await editorPreview({ page, context }, 'interface.png');
+  await editorPreview(
+    await h.page({ viewport: { width: 390, height: 844 }, hasTouch: true }),
+    'interface-mobile.png'
+  );
+} finally {
+  await h.close();
+}
+
+async function editorPreview({ page, context }, filename) {
   await page.evaluate(() => {
     const app = window.smokeApp;
     app.stop();
@@ -36,20 +46,6 @@ try {
     app.panel('edit');
   });
   await page.evaluate(() => document.fonts.ready);
-  await page.screenshot({ path: 'resources/interface.png' });
+  await page.screenshot({ path: path.join('resources', filename) });
   await context.close();
-  const mobile = await h.page({ viewport: { width: 390, height: 844 }, hasTouch: true });
-  await mobile.page.evaluate(() => {
-    const app = window.smokeApp;
-    app.stop();
-    app.document.camera.autoOrbit = false;
-    app.apply();
-    app.scene.restart('full');
-    for (let i = 0; i < 120; i++) app.advance(1 / 60);
-    app.panel('edit');
-  });
-  await mobile.page.screenshot({ path: 'resources/interface-mobile.png' });
-  await mobile.context.close();
-} finally {
-  await h.close();
 }

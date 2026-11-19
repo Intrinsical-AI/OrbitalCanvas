@@ -3,12 +3,20 @@ import { CAMERA_DEFAULTS } from '../src/core/config.js';
 import { EditorState } from '../src/ui/editor-state.js';
 import { defaultDocument } from '../src/ui/permalink.js';
 
+function action(editor, label, change) {
+  editor.commit();
+  editor.begin(label);
+  change(editor.document);
+  editor.apply();
+  editor.commit();
+}
+
 it('turns auto-orbit off at the live pose and keeps the same camera', () => {
   const editor = new EditorState(defaultDocument());
   const camera = editor.camera;
   camera.update(10, true);
   const yaw = camera.yaw;
-  editor.action('camera motion', (doc) => {
+  action(editor, 'camera motion', (doc) => {
     doc.camera.autoOrbit = false;
   });
   expect(editor.camera).toBe(camera);
@@ -21,7 +29,7 @@ it('turns auto-orbit off at the live pose and keeps the same camera', () => {
 
 it('undo and redo of parameter edits preserve the live camera after automatic motion', () => {
   const editor = new EditorState(defaultDocument());
-  editor.action('size', (doc) => {
+  action(editor, 'size', (doc) => {
     doc.parameters.size = 5;
   });
   editor.camera.update(10, true);
@@ -98,7 +106,7 @@ it('replace forces the requested pose on the existing camera and supports undo',
   const camera = editor.camera;
   camera.update(10, true);
   const yaw = camera.yaw;
-  editor.action('restore defaults', () => editor.replace(defaultDocument()));
+  action(editor, 'restore defaults', () => editor.replace(defaultDocument()));
   expect(editor.camera).toBe(camera);
   expect(editor.camera.pose(true)).toEqual({ ...CAMERA_DEFAULTS });
   editor.undo();
@@ -127,7 +135,7 @@ it.each([0, 1e-12, -1e-12])(
     editor.authorCamera();
     editor.commit();
     editor.camera.update((2 * Math.PI - 0.5 + offset) / 0.12, true);
-    editor.action('size', (doc) => {
+    action(editor, 'size', (doc) => {
       doc.parameters.size = 5;
     });
     expect(editor.document.camera.yaw).toBeCloseTo(offset, 10);
@@ -154,7 +162,7 @@ it('redo applies its camera target even when a later no-op captured that same ba
   editor.commit();
   editor.undo();
   editor.camera.update(0.5 / 0.12, true);
-  editor.action('same projection', (doc) => {
+  action(editor, 'same projection', (doc) => {
     doc.view = '3d';
   });
   expect(editor.document.camera.yaw).toBe(0.5);

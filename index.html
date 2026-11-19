@@ -56,23 +56,49 @@
           <details id="moreMenu" class="menu">
             <summary aria-label="More actions">•••</summary>
             <div class="menu__body">
-              <button type="button" id="shareButton">Share configuration</button>
-              <button type="button" id="restartButton">Restart introduction</button>
-              <button type="button" id="cameraResetButton">Recenter camera</button>
-              <button type="button" id="themeButton">Switch to light appearance</button>
-              <button type="button" id="fullscreenButton">Full screen</button>
-              <button type="button" id="hideButton">Hide UI</button>
-              <button type="button" id="shortcutsButton">Help &amp; shortcuts</button>
+              <button type="button" id="shareButton" data-action="share">
+                Share configuration
+              </button>
+              <button type="button" id="restartButton" data-action="restart">
+                Restart introduction
+              </button>
+              <button type="button" id="cameraResetButton" data-action="recenter">
+                Recenter camera
+              </button>
+              <button type="button" id="themeButton" data-action="appearance">
+                Switch to light appearance
+              </button>
+              <button type="button" id="fullscreenButton" data-action="fullscreen">
+                Full screen
+              </button>
+              <button type="button" id="hideButton" data-action="hide">Hide UI</button>
+              <button type="button" id="shortcutsButton" data-action="help">
+                Help &amp; shortcuts
+              </button>
             </div>
           </details>
         </div>
       </header>
       <footer id="bottomBar" class="bottom-bar">
-        <button type="button" id="playButton" aria-label="Pause animation">Pause</button>
-        <button type="button" id="presetsButton" aria-controls="panel" aria-expanded="false">
+        <button type="button" id="playButton" data-action="play" aria-label="Pause animation">
+          Pause
+        </button>
+        <button
+          type="button"
+          id="presetsButton"
+          data-action="presets"
+          aria-controls="panel"
+          aria-expanded="false"
+        >
           Presets
         </button>
-        <button type="button" id="panelToggle" aria-controls="panel" aria-expanded="false">
+        <button
+          type="button"
+          id="panelToggle"
+          data-action="edit"
+          aria-controls="panel"
+          aria-expanded="false"
+        >
           Edit
         </button>
         <div class="desktop-actions">
@@ -88,7 +114,7 @@
         <p id="statusLine" role="status"></p>
       </div>
     </div>
-    <button type="button" id="showUiButton" hidden>Show controls · Esc</button>
+    <button type="button" id="showUiButton" data-action="show" hidden>Show controls · Esc</button>
     <aside id="panel" class="panel" aria-label="Composition inspector" hidden>
       <header class="panel__head">
         <h1>Inspector</h1>
@@ -118,7 +144,9 @@
               <option value="0.05">Soft · 5%</option>
               <option value="0.15" selected>Medium · 15%</option>
               <option value="0.3">Strong · 30%</option></select
-            ><button type="button" id="variationButton">Create variation</button>
+            ><button type="button" id="variationButton" data-action="variation">
+              Create variation
+            </button>
             <p class="note">Keep your colour, shape and camera. Explore nearby values.</p>
           </div>
         </section>
@@ -147,7 +175,9 @@
             /></label>
             <button type="button" data-action="recenter">Recenter camera</button>
           </details>
-          <button type="button" id="resetButton" class="restore">Restore defaults</button>
+          <button type="button" id="resetButton" data-action="reset" class="restore">
+            Restore defaults
+          </button>
         </section>
       </div>
     </aside>

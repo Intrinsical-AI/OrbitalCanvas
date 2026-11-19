@@ -20,14 +20,20 @@ const ADJUST_KEYS = [
   'PageDown',
 ];
 
+function setProperty(element, key, value) {
+  if (element[key] !== value) element[key] = value;
+}
+
+function setAttribute(element, key, value) {
+  if (element.getAttribute(key) !== value) element.setAttribute(key, value);
+}
+
 export class Controls {
   constructor(container, callbacks, groups = {}) {
     this.container = container;
     this.callbacks = callbacks;
     this.listeners = new AbortController();
-    this.rows = new Map();
-    this.inputs = new Map();
-    this.values = new Map();
+    this.fields = [];
     this.build(groups);
   }
   on(element, name, handler) {
@@ -73,9 +79,9 @@ export class Controls {
       this.on(reset, 'click', () => this.callbacks.change(spec.key, DEFAULTS[spec.key], true));
       head.append(label);
       row.append(head);
-      let input;
+      let input, numeric, auto;
       if (spec.type === 'range') {
-        const numeric = document.createElement('input');
+        numeric = document.createElement('input');
         numeric.type = 'number';
         numeric.className = 'control__value';
         numeric.setAttribute('aria-label', spec.label + ' value');
@@ -92,7 +98,6 @@ export class Controls {
         unit.textContent = spec.unit?.trim() ?? '';
         unit.setAttribute('aria-hidden', 'true');
         head.append(numeric, unit, reset);
-        this.values.set(spec.key, numeric);
         input = document.createElement('input');
         input.type = 'range';
         this.on(input, 'pointerdown', () => this.callbacks.begin(spec.label));
@@ -111,7 +116,7 @@ export class Controls {
           }
         });
         this.on(input, 'input', () =>
-          this.callbacks.change(spec.key, toInternal(spec, input.value, this.mode))
+          this.callbacks.change(spec.key, toInternal(spec, input.value, this.document.rangeMode))
         );
         this.on(input, 'change', () => {
           if (!keyboard) this.callbacks.commit();
@@ -144,7 +149,7 @@ export class Controls {
         } else {
           this.on(input, 'input', () => this.callbacks.change(spec.key, input.value));
           this.on(input, 'change', () => this.callbacks.commit());
-          const auto = document.createElement('button');
+          auto = document.createElement('button');
           auto.type = 'button';
           auto.textContent = 'Auto';
           auto.dataset.autoColor = '';
@@ -161,51 +166,52 @@ export class Controls {
         row.append(note);
       }
       (ESSENTIAL.includes(spec.key) ? basic : sections.get(spec.section)).append(row);
-      this.rows.set(spec.key, row);
-      this.inputs.set(spec.key, input);
+      this.fields.push({ spec, row, input, numeric, auto });
     }
   }
   numeric(spec, input) {
     const value =
       !input.value.trim() || !Number.isFinite(Number(input.value))
         ? this.document.parameters[spec.key]
-        : toInternal(spec, input.value, this.mode);
-    input.value = String(toDisplay(spec, value, this.mode));
+        : toInternal(spec, input.value, this.document.rangeMode);
+    input.value = String(toDisplay(spec, value, this.document.rangeMode));
     if (value !== this.document.parameters[spec.key]) this.callbacks.change(spec.key, value, true);
   }
   sync(doc) {
     this.document = doc;
-    this.mode = doc.rangeMode;
-    for (const spec of CONTROLS) {
+    for (const { spec, row, input, numeric, auto } of this.fields) {
       const value = doc.parameters[spec.key];
-      const row = this.rows.get(spec.key),
-        input = this.inputs.get(spec.key);
-      row.hidden = Boolean(spec.spawnMode && spec.spawnMode !== doc.parameters.spawnMode);
+      setProperty(
+        row,
+        'hidden',
+        Boolean(spec.spawnMode && spec.spawnMode !== doc.parameters.spawnMode)
+      );
       const disabled =
         ['lineWidth', 'chromaticChords', 'edgeFrequency'].includes(spec.key) &&
         doc.parameters.chordAlpha === 0;
       if (spec.type === 'range') {
-        const bounds = rangeBounds(spec, this.mode);
-        for (const field of [input, this.values.get(spec.key)]) {
-          Object.assign(field, bounds);
+        const bounds = rangeBounds(spec, doc.rangeMode);
+        for (const field of [input, numeric]) {
+          for (const [key, bound] of Object.entries(bounds)) setProperty(field, key, String(bound));
           if (document.activeElement !== field || field === input)
-            field.value = String(toDisplay(spec, value, this.mode));
+            setProperty(field, 'value', String(toDisplay(spec, value, doc.rangeMode)));
         }
-        input.setAttribute('aria-valuetext', formatValue(spec, value, this.mode));
-        input.disabled = disabled;
-        this.values.get(spec.key).disabled = disabled;
+        setAttribute(input, 'aria-valuetext', formatValue(spec, value, doc.rangeMode));
+        setProperty(input, 'disabled', disabled);
+        setProperty(numeric, 'disabled', disabled);
       } else if (spec.type === 'select') {
         for (const button of input.children)
-          button.setAttribute('aria-pressed', String(button.dataset.value === value));
+          setAttribute(button, 'aria-pressed', String(button.dataset.value === value));
       } else if (spec.type === 'checkbox') {
-        input.checked = value;
-        input.disabled = disabled;
+        setProperty(input, 'checked', value);
+        setProperty(input, 'disabled', disabled);
       } else {
-        input.value =
-          value === 'auto' ? (doc.appearance === 'light' ? '#000000' : '#ffffff') : value;
-        row
-          .querySelector('[data-auto-color]')
-          .setAttribute('aria-pressed', String(value === 'auto'));
+        setProperty(
+          input,
+          'value',
+          value === 'auto' ? (doc.appearance === 'light' ? '#000000' : '#ffffff') : value
+        );
+        setAttribute(auto, 'aria-pressed', String(value === 'auto'));
       }
     }
   }

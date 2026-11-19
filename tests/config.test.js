@@ -7,7 +7,6 @@ import {
   PRESETS,
   presetValues,
   varyValues,
-  RANGE_MODES,
   rangeBounds,
   SECTIONS,
   snapToStep,
@@ -169,7 +168,6 @@ describe('unit conversion', () => {
   });
 
   it('exposes wider experimental bounds without changing Safe defaults', () => {
-    expect(RANGE_MODES).toEqual(['safe', 'experimental']);
     const points = CONTROLS.find((c) => c.key === 'numPoints');
     expect(rangeBounds(points, 'safe').max).toBe(128);
     expect(rangeBounds(points, 'experimental').max).toBe(240);
@@ -242,33 +240,6 @@ describe('formatValue', () => {
 
     const interval = CONTROLS.find((c) => c.key === 'circleInterval');
     expect(formatValue(interval, 5)).toBe('5.0 s');
-  });
-
-  it('renders colours, checkboxes and selects readably', () => {
-    expect(
-      formatValue(
-        CONTROLS.find((c) => c.type === 'color'),
-        'auto'
-      )
-    ).toBe('Auto');
-    expect(
-      formatValue(
-        CONTROLS.find((c) => c.type === 'color'),
-        '#ff0000'
-      )
-    ).toBe('#FF0000');
-    expect(
-      formatValue(
-        CONTROLS.find((c) => c.key === 'glow'),
-        true
-      )
-    ).toBe('on');
-    expect(
-      formatValue(
-        CONTROLS.find((c) => c.key === 'shape'),
-        'disc'
-      )
-    ).toBe('Disc');
   });
 });
 

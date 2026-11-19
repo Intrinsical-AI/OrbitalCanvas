@@ -35,74 +35,8 @@ export class App {
   constructor(doc, version) {
     this.doc = doc;
     this.version = version;
-    const ids = [
-      'canvas',
-      'hud',
-      'viewToggle',
-      'topBar',
-      'bottomBar',
-      'panel',
-      'panelToggle',
-      'panelClose',
-      'presetsButton',
-      'expandButton',
-      'exploreTab',
-      'editTab',
-      'explorePage',
-      'editPage',
-      'controlsPanel',
-      'presetCards',
-      'presetName',
-      'reapplyButton',
-      'strengthSelect',
-      'variationButton',
-      'playButton',
-      'moreMenu',
-      'shareButton',
-      'restartButton',
-      'resetButton',
-      'cameraResetButton',
-      'themeButton',
-      'fullscreenButton',
-      'hideButton',
-      'showUiButton',
-      'shortcutsButton',
-      'shortcuts',
-      'shortcutsClose',
-      'shortcutsEnabled',
-      'diagnosticsEnabled',
-      'diagnostics',
-      'versionLabel',
-      'spawnSelect',
-      'rangeSelect',
-      'autoOrbitInput',
-      'orbitField',
-      'budgetNotice',
-      'statusLine',
-      'captureButton',
-      'captureDialog',
-      'captureClose',
-      'captureType',
-      'videoSettings',
-      'videoFormatInput',
-      'resolutionInput',
-      'durationInput',
-      'fpsInput',
-      'capturePreview',
-      'capturePreviewNote',
-      'captureSummary',
-      'captureError',
-      'captureProgress',
-      'recordingIndicator',
-      'exportButton',
-      'cancelExportButton',
-    ];
     this.el = Object.fromEntries(
-      ids.map((id) => {
-        const element = doc.getElementById(id);
-        if (!element) throw new Error('Missing #' + id);
-        return [id, element];
-      })
+      Array.from(doc.querySelectorAll('[id]'), (element) => [element.id, element])
     );
     this.abort = new AbortController();
     this.preferences = readPreferences();
@@ -123,7 +57,8 @@ export class App {
     if (!this.context) throw new Error('Could not create the artwork canvas.');
     this.running = false;
     this.destroyed = false;
-    this.panelExpanded = false;
+    this.drawRaf = null;
+    this.pendingDraw = this.pendingClear = this.pendingSync = false;
     this.lastPreset = this.matchedPreset()?.id ?? 'default';
     this.dirty = false;
     this.sidePanel = matchMedia(SIDE_PANEL);
@@ -167,9 +102,6 @@ export class App {
   get document() {
     return this.editor.document;
   }
-  set document(value) {
-    this.editor.document = value;
-  }
   get camera() {
     return this.editor.camera;
   }
@@ -208,13 +140,13 @@ export class App {
   }
   apply() {
     this.editor.apply();
+    this.controls.document = this.document;
     this.scene.setMany(Object.entries(this.document.parameters));
     if (this.document.rangeMode === 'safe') this.scene.enforceBudget();
     if (this.projector.id !== this.document.view)
       this.projector = createProjector(this.document.view, this.camera);
     this.changed();
-    this.sync();
-    this.draw(0, true);
+    this.requestDraw({ clear: true, sync: true });
   }
   undo(redo = false) {
     this.cameraInteraction.finish();
@@ -302,7 +234,11 @@ export class App {
   start() {
     if (this.running || this.destroyed || this.el.captureDialog.open) return;
     this.running = true;
+    if (this.drawRaf !== null) cancelAnimationFrame(this.drawRaf);
+    this.drawRaf = null;
     this.lastTime = performance.now();
+    this.fpsFrames = 0;
+    this.fpsElapsed = 0;
     this.paintPlay();
     this.raf = requestAnimationFrame((now) => this.frame(now));
   }
@@ -310,6 +246,7 @@ export class App {
     this.running = false;
     cancelAnimationFrame(this.raf);
     this.paintPlay();
+    if (this.pendingDraw && !this.destroyed) this.requestDraw();
   }
   paintPlay() {
     this.el.playButton.textContent = this.running ? 'Pause' : 'Play';
@@ -322,15 +259,19 @@ export class App {
     if (!this.running || this.destroyed) return;
     const elapsed = (now - this.lastTime) / 1000;
     this.lastTime = now;
-    this.advance(clamp(elapsed, 0, 0.1));
-    this.fpsFrames = (this.fpsFrames ?? 0) + 1;
-    this.fpsElapsed = (this.fpsElapsed ?? 0) + elapsed;
-    if (this.fpsElapsed >= 1) {
-      this.measuredFps = Math.round(this.fpsFrames / this.fpsElapsed);
-      this.fpsFrames = 0;
-      this.fpsElapsed = 0;
-      this.el.diagnostics.textContent =
-        this.measuredFps + ' FPS · ' + this.scene.particleCount + ' particles';
+    this.advance(elapsed);
+    if (this.preferences.diagnostics) {
+      this.fpsFrames++;
+      this.fpsElapsed += elapsed;
+      if (this.fpsElapsed >= 1) {
+        this.el.diagnostics.textContent =
+          Math.round(this.fpsFrames / this.fpsElapsed) +
+          ' FPS · ' +
+          this.scene.particleCount +
+          ' particles';
+        this.fpsFrames = 0;
+        this.fpsElapsed = 0;
+      }
     }
     this.raf = requestAnimationFrame((next) => this.frame(next));
   }
@@ -344,7 +285,31 @@ export class App {
         !this.cameraInteraction.active
     );
     this.updateBudget();
-    this.draw(dt);
+    this.flushDraw(dt, true);
+  }
+  /** Merge interaction updates into the animation frame, or one paint while paused. */
+  requestDraw({ clear = false, sync = false } = {}) {
+    if (this.destroyed) return;
+    this.pendingDraw = true;
+    this.pendingClear ||= clear;
+    this.pendingSync ||= sync;
+    if (this.running || this.drawRaf !== null) return;
+    this.drawRaf = requestAnimationFrame(() => {
+      this.drawRaf = null;
+      this.flushDraw();
+    });
+  }
+  /** Flush queued edits before reading the canvas, without advancing simulation time. */
+  flushDraw(dt = 0, force = false) {
+    if (this.drawRaf !== null) cancelAnimationFrame(this.drawRaf);
+    this.drawRaf = null;
+    const draw = force || this.pendingDraw;
+    const clear = this.pendingClear;
+    const sync = this.pendingSync;
+    this.pendingDraw = this.pendingClear = this.pendingSync = false;
+    if (this.destroyed) return;
+    if (sync) this.sync();
+    if (draw) this.draw(dt, clear);
   }
   draw(dt = 0, clear = false) {
     if (!this.renderer || this.destroyed) return;
@@ -400,7 +365,7 @@ export class App {
       Object.assign(this.document.parameters, presetValues(preset))
     );
     this.scene.restart('full');
-    this.draw(0, true);
+    this.requestDraw({ clear: true });
     this.status(preset.label + ' applied · Undo available');
   }
   variation() {
@@ -477,11 +442,6 @@ export class App {
   }
   bind() {
     const e = this.el;
-    this.on(e.playButton, 'click', () => (this.running ? this.stop() : this.start()));
-    this.on(e.panelToggle, 'click', () => this.panel('edit', e.panel.hidden || e.editPage.hidden));
-    this.on(e.presetsButton, 'click', () =>
-      this.panel('explore', e.panel.hidden || e.explorePage.hidden)
-    );
     this.on(e.panelClose, 'click', () => {
       const target = e.explorePage.hidden ? e.panelToggle : e.presetsButton;
       this.panel('edit', false);
@@ -490,10 +450,9 @@ export class App {
     this.on(e.exploreTab, 'click', () => this.panel('explore'));
     this.on(e.editTab, 'click', () => this.panel('edit'));
     this.on(e.expandButton, 'click', () => {
-      this.panelExpanded = !this.panelExpanded;
-      e.panel.classList.toggle('is-expanded', this.panelExpanded);
-      e.expandButton.textContent = this.panelExpanded ? 'Collapse' : 'Expand';
-      e.expandButton.setAttribute('aria-expanded', String(this.panelExpanded));
+      const expanded = e.panel.classList.toggle('is-expanded');
+      e.expandButton.textContent = expanded ? 'Collapse' : 'Expand';
+      e.expandButton.setAttribute('aria-expanded', String(expanded));
       this.layout();
     });
     for (const preset of PRESETS) {
@@ -513,7 +472,6 @@ export class App {
       this.on(card, 'click', () => this.applyPreset(preset.id));
     }
     this.on(e.reapplyButton, 'click', () => this.applyPreset(this.lastPreset));
-    this.on(e.variationButton, 'click', () => this.variation());
     this.on(e.spawnSelect, 'change', () =>
       this.changeParameter('spawnMode', e.spawnSelect.value, true)
     );
@@ -527,50 +485,58 @@ export class App {
         this.document.camera.autoOrbit = e.autoOrbitInput.checked;
       })
     );
-    for (const button of this.doc.querySelectorAll('#viewToggle button'))
-      this.on(button, 'click', () =>
-        this.action('projection', () => {
-          this.document.view = button.dataset.value;
-        })
-      );
-    this.on(e.themeButton, 'click', () =>
-      this.action('appearance', () => {
-        this.document.appearance = this.document.appearance === 'dark' ? 'light' : 'dark';
-      })
-    );
-    this.on(e.shareButton, 'click', () => this.share());
-    this.on(e.cameraResetButton, 'click', () => this.recenter());
-    this.on(e.restartButton, 'click', () => {
-      this.scene.restart('intro');
-      this.draw(0, true);
-      this.status('Introduction restarted');
-    });
-    this.on(e.resetButton, 'click', () =>
-      this.action('restore defaults', () => {
-        const document = defaultDocument(
-          matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
-        );
-        if (this.reducedMotion) document.camera.autoOrbit = false;
-        this.editor.replace(document);
-        this.scene = new Scene(this.document.parameters);
-      })
-    );
-    for (const button of this.doc.querySelectorAll('[data-action]'))
-      this.on(button, 'click', () => {
-        const actions = {
-          undo: () => this.undo(),
-          redo: () => this.undo(true),
-          variation: () => this.variation(),
-          share: () => this.share(),
-          recenter: () => this.recenter(),
-        };
-        actions[button.dataset.action]();
+    const projection = (view) =>
+      this.action('projection', () => {
+        this.document.view = view;
       });
-    this.on(e.hideButton, 'click', () => this.toggleUi(true));
-    this.on(e.showUiButton, 'click', () => this.toggleUi(false));
-    this.on(e.fullscreenButton, 'click', () => this.fullscreen());
+    for (const button of e.viewToggle.children)
+      this.on(button, 'click', () => projection(button.dataset.value));
+    const actions = {
+      play: () => (this.running ? this.stop() : this.start()),
+      edit: () => this.panel('edit', e.panel.hidden || e.editPage.hidden),
+      presets: () => this.panel('explore', e.panel.hidden || e.explorePage.hidden),
+      undo: () => this.undo(),
+      redo: () => this.undo(true),
+      variation: () => this.variation(),
+      share: () => this.share(),
+      recenter: () => this.recenter(),
+      appearance: () =>
+        this.action('appearance', () => {
+          this.document.appearance = this.document.appearance === 'dark' ? 'light' : 'dark';
+        }),
+      restart: () => {
+        this.scene.restart('intro');
+        this.requestDraw({ clear: true });
+        this.status('Introduction restarted');
+      },
+      reset: () =>
+        this.action('restore defaults', () => {
+          const document = defaultDocument(
+            matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+          );
+          if (this.reducedMotion) document.camera.autoOrbit = false;
+          this.editor.replace(document);
+          this.scene = new Scene(this.document.parameters);
+        }),
+      hide: () => this.toggleUi(true),
+      show: () => this.toggleUi(false),
+      fullscreen: () => this.fullscreen(),
+      help: () => e.shortcuts.showModal(),
+    };
+    for (const button of this.doc.querySelectorAll('[data-action]'))
+      this.on(button, 'click', actions[button.dataset.action]);
+    this.shortcuts = {
+      p: actions.edit,
+      2: () => projection('2d'),
+      3: () => projection('3d'),
+      '?': actions.help,
+      f: actions.fullscreen,
+      h: () => this.toggleUi(),
+      r: actions.variation,
+      s: () => this.capture.savePng(),
+      0: actions.recenter,
+    };
     e.fullscreenButton.disabled = !this.doc.fullscreenEnabled;
-    this.on(e.shortcutsButton, 'click', () => e.shortcuts.showModal());
     this.on(e.shortcutsClose, 'click', () => e.shortcuts.close());
     this.on(e.shortcutsEnabled, 'change', () => {
       this.preferences.shortcuts = e.shortcutsEnabled.checked;
@@ -583,7 +549,7 @@ export class App {
     });
     this.capture.bind();
     this.on(window, 'resize', () => this.layout());
-    this.on(window.visualViewport ?? window, 'resize', () => this.layout());
+    if (window.visualViewport) this.on(window.visualViewport, 'resize', () => this.layout());
     const flush = () => {
       this.cameraInteraction.finish();
       this.commit();
@@ -656,24 +622,7 @@ export class App {
       return;
     }
     if (!this.preferences.shortcuts || event.repeat) return;
-    const actions = {
-      p: () => this.panel('edit', this.el.panel.hidden || this.el.editPage.hidden),
-      2: () =>
-        this.action('projection', () => {
-          this.document.view = '2d';
-        }),
-      3: () =>
-        this.action('projection', () => {
-          this.document.view = '3d';
-        }),
-      '?': () => this.el.shortcuts.showModal(),
-      f: () => this.fullscreen(),
-      h: () => this.toggleUi(),
-      r: () => this.variation(),
-      s: () => this.capture.savePng(),
-      0: () => this.recenter(),
-    };
-    const action = actions[event.key.toLowerCase()];
+    const action = this.shortcuts[event.key.toLowerCase()];
     if (action) {
       event.preventDefault();
       action();
@@ -681,10 +630,13 @@ export class App {
   }
   destroy() {
     if (this.destroyed) return;
-    this.cameraInteraction.destroy();
+    this.cameraInteraction.finish();
     this.commit();
     this.destroyed = true;
     this.stop();
+    if (this.drawRaf !== null) cancelAnimationFrame(this.drawRaf);
+    this.drawRaf = null;
+    this.pendingDraw = this.pendingClear = this.pendingSync = false;
     this.capture.destroy();
     this.abort.abort();
     this.viewport.destroy();

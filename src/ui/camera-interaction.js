@@ -50,7 +50,7 @@ export class CameraInteraction {
     change();
     this.app.editor.authorCamera();
     this.app.changed();
-    this.app.draw(0, true);
+    this.app.requestDraw({ clear: true });
   }
   distance() {
     const [a, b] = [...this.pointers.values()];
@@ -131,8 +131,5 @@ export class CameraInteraction {
     if (!this.active) return;
     this.clear();
     this.app.cancelEdit();
-  }
-  destroy() {
-    this.finish();
   }
 }

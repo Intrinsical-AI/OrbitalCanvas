@@ -8,6 +8,64 @@ function assertPose(actual, expected, message) {
 }
 
 export function editingCases(get) {
+  test('paused input bursts paint once and preserve gesture undo and redo', async () => {
+    const { page, context, errors } = await get().page({ reducedMotion: 'reduce' });
+    try {
+      const result = await page.evaluate(async () => {
+        const app = window.smokeApp;
+        app.flushDraw();
+        let paints = 0;
+        const render = app.renderer.render.bind(app.renderer);
+        app.renderer.render = (...args) => {
+          paints++;
+          return render(...args);
+        };
+        const slider = document.getElementById('numPointsControl');
+        const before = app.document.parameters.numPoints;
+        slider.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        for (let i = 1; i <= 10; i++) {
+          slider.value = String(before + i);
+          slider.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+        const synchronousPaints = paints;
+        const changed = app.document.parameters.numPoints;
+        await new Promise(requestAnimationFrame);
+        const firstFramePaints = paints;
+        const clean = app.el.canvas.toDataURL();
+        app.draw(0, true);
+        const cleanFrame = clean === app.el.canvas.toDataURL();
+        app.undo();
+        const undone = app.document.parameters.numPoints;
+        app.undo(true);
+        const redone = app.document.parameters.numPoints;
+        await new Promise(requestAnimationFrame);
+        app.renderer.render = render;
+        return {
+          before,
+          changed,
+          undone,
+          redone,
+          synchronousPaints,
+          firstFramePaints,
+          cleanFrame,
+          history: app.history.past.length,
+          running: app.running,
+        };
+      });
+      assert.equal(result.synchronousPaints, 0);
+      assert.equal(result.firstFramePaints, 1);
+      assert.equal(result.changed, result.before + 10);
+      assert.equal(result.undone, result.before);
+      assert.equal(result.redone, result.changed);
+      assert.equal(result.history, 1);
+      assert.equal(result.cleanFrame, true);
+      assert.equal(result.running, false);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
   test('button focus preserves character shortcuts and native Space activation', async () => {
     const { page, context, errors } = await get().page();
     try {

@@ -1,6 +1,6 @@
 import { Camera } from '../view/camera.js';
 import { History } from './history.js';
-import { validateDocument } from './permalink.js';
+import { validateCamera, validateDocument } from './permalink.js';
 
 /** Authored document changes share one camera with the running renderer. */
 export class EditorState {
@@ -11,13 +11,14 @@ export class EditorState {
     this.authoredCamera = { ...this.document.camera };
   }
   liveDocument() {
-    return validateDocument({
+    return {
       ...this.document,
-      camera: this.camera.pose(this.document.camera.autoOrbit),
-    });
+      parameters: { ...this.document.parameters },
+      camera: validateCamera(this.camera.pose(this.document.camera.autoOrbit)),
+    };
   }
   authorCamera() {
-    this.document.camera = this.liveDocument().camera;
+    this.document.camera = validateCamera(this.camera.pose(this.document.camera.autoOrbit));
     this.authoredCamera = { ...this.document.camera };
   }
   begin(label = 'edit') {
@@ -41,13 +42,6 @@ export class EditorState {
     this.document = validateDocument(document);
     for (const key of ['yaw', 'pitch', 'zoom']) this.camera[key] = this.document.camera[key];
     this.authoredCamera = { ...this.document.camera };
-  }
-  action(label, change) {
-    this.commit();
-    this.begin(label);
-    change(this.document);
-    this.apply();
-    this.commit();
   }
   restore(entry) {
     if (entry) {

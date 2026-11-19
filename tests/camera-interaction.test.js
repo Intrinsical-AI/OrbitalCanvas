@@ -58,7 +58,7 @@ function setup() {
     changed: vi.fn(() => {
       app.dirty = true;
     }),
-    draw: vi.fn(),
+    requestDraw: vi.fn(),
     recenter: vi.fn(),
   };
   const interaction = new CameraInteraction(app);
@@ -88,7 +88,8 @@ it('groups a wheel burst until 250 ms of inactivity and persists only at the end
   expect(editor.history.past).toHaveLength(0);
   expect(persist).not.toHaveBeenCalled();
   expect(app.changed).toHaveBeenCalledTimes(3);
-  expect(app.draw).toHaveBeenCalledTimes(3);
+  expect(app.requestDraw).toHaveBeenCalledTimes(3);
+  expect(app.requestDraw).toHaveBeenLastCalledWith({ clear: true });
   vi.advanceTimersByTime(249);
   expect(persist).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);

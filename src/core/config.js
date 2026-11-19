@@ -18,9 +18,7 @@ const degToRad = (d) => d * DEG;
 /** @returns {number} */
 const radToDeg = (r) => r / DEG;
 
-/** Parameter-range profiles exposed by the control drawer. */
 /** @typedef {'safe'|'experimental'} RangeMode */
-export const RANGE_MODES = Object.freeze(['safe', 'experimental']);
 export const CAMERA_DEFAULTS = Object.freeze({
   yaw: -Math.PI / 6,
   pitch: (25 * Math.PI) / 180,
@@ -525,20 +523,13 @@ export function toDisplay(spec, internalValue, mode = 'safe') {
 }
 
 /**
- * Format a control's current value for its badge.
+ * Format a numeric control's current value for its accessible label.
  * @param {ControlSpec} spec
- * @param {number|string|boolean} internalValue
+ * @param {number} internalValue
  * @param {RangeMode} [mode='safe']
  * @returns {string}
  */
 export function formatValue(spec, internalValue, mode = 'safe') {
-  if (spec.type === 'color')
-    return internalValue === 'auto' ? 'Auto' : String(internalValue).toUpperCase();
-  if (spec.type === 'checkbox') return internalValue ? 'on' : 'off';
-  if (spec.type === 'select') {
-    const option = spec.options?.find((o) => o.value === internalValue);
-    return option ? option.label : String(internalValue);
-  }
   const display = Number(toDisplay(spec, internalValue, mode));
   return `${display.toFixed(spec.precision ?? 1)}${spec.unit ?? ''}`;
 }

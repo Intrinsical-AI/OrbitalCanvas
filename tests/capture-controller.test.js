@@ -211,9 +211,10 @@ describe('capture dialog lifetime', () => {
 
 it('capture choices remain outside document history and persist only when changed', () => {
   const { app, el, controller, editor } = setup();
-  editor.action('size', (document) => {
-    document.parameters.size = 5;
-  });
+  editor.begin('size');
+  editor.document.parameters.size = 5;
+  editor.apply();
+  editor.commit();
   const before = editor.liveDocument();
   controller.open();
   expect(mocks.store).not.toHaveBeenCalled();

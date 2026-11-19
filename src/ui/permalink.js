@@ -66,10 +66,15 @@ export function validateDocument(input) {
       doc.parameters[spec.key] = value.toLowerCase();
     }
   }
+  doc.camera = validateCamera(input.camera);
+  return doc;
+}
+
+export function validateCamera(input) {
   const camera = Object.fromEntries(
     Object.entries(CAMERA_DEFAULTS).map(([key, fallback]) => [
       key,
-      input.camera?.[key] === undefined ? fallback : input.camera[key],
+      input?.[key] === undefined ? fallback : input[key],
     ])
   );
   for (const key of ['yaw', 'pitch', 'zoom']) {
@@ -82,8 +87,7 @@ export function validateDocument(input) {
       ((((camera.yaw + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
   camera.pitch = clamp(camera.pitch, (-89 * Math.PI) / 180, (89 * Math.PI) / 180);
   camera.zoom = clamp(camera.zoom, 0.25, 3);
-  doc.camera = camera;
-  return doc;
+  return camera;
 }
 
 export function encodeDocument(input) {

@@ -21,7 +21,7 @@ function changesBetween(before, after, path = [], changes = []) {
   return changes;
 }
 
-function mergeChanges(state, changes, direction) {
+function mergeChanges(state, { changes, label }, direction) {
   const merged = structuredClone(state);
   for (const change of changes) {
     let target = merged;
@@ -33,7 +33,7 @@ function mergeChanges(state, changes, direction) {
     if (change[direction + 'Exists']) target[key] = structuredClone(change[direction]);
     else delete target[key];
   }
-  return merged;
+  return { state: merged, label, paths: changes.map(({ path }) => [...path]) };
 }
 
 /** History stores changed document fields, never preferences, simulation or raster trails. */
@@ -62,33 +62,24 @@ export class History {
     const entry = this.pending;
     this.pending = null;
     if (!entry) return null;
-    const changes = changesBetween(entry.state, state);
-    return {
-      state: mergeChanges(state, changes, 'before'),
-      label: entry.label,
-      paths: changes.map(({ path }) => [...path]),
-    };
+    return mergeChanges(
+      state,
+      { changes: changesBetween(entry.state, state), label: entry.label },
+      'before'
+    );
   }
   undo(state) {
     this.commit(state);
     const entry = this.past.pop();
     if (!entry) return null;
     this.future.push(entry);
-    return {
-      state: mergeChanges(state, entry.changes, 'before'),
-      label: entry.label,
-      paths: entry.changes.map(({ path }) => [...path]),
-    };
+    return mergeChanges(state, entry, 'before');
   }
   redo(state) {
     this.commit(state);
     const entry = this.future.pop();
     if (!entry) return null;
     this.past.push(entry);
-    return {
-      state: mergeChanges(state, entry.changes, 'after'),
-      label: entry.label,
-      paths: entry.changes.map(({ path }) => [...path]),
-    };
+    return mergeChanges(state, entry, 'after');
   }
 }
