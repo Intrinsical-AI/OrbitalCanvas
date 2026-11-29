@@ -223,13 +223,14 @@ export class App {
     this.paintHistory();
     this.updateBudget();
   }
+  /** Runs every frame, so the notice is written only when the particle count changes. */
   updateBudget() {
-    const count = this.scene.particleCount,
-      over = count > PARTICLE_BUDGET;
-    this.el.budgetNotice.hidden = !over;
-    if (over && this.budgetCount !== count)
-      this.el.budgetNotice.textContent = count + ' particles · rendering may slow down';
+    const count = this.scene.particleCount;
+    if (count === this.budgetCount) return;
     this.budgetCount = count;
+    const over = count > PARTICLE_BUDGET;
+    this.el.budgetNotice.hidden = !over;
+    if (over) this.el.budgetNotice.textContent = count + ' particles · rendering may slow down';
   }
   start() {
     if (this.running || this.destroyed || this.el.captureDialog.open) return;
@@ -465,6 +466,9 @@ export class App {
       image.alt = '';
       image.width = 160;
       image.height = 160;
+      // The inspector starts hidden: fetch and decode previews only once Presets is shown.
+      image.loading = 'lazy';
+      image.decoding = 'async';
       const label = this.doc.createElement('span');
       label.textContent = preset.label;
       card.append(image, label);

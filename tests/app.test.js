@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { App } from '../src/ui/app.js';
 import { EditorState } from '../src/ui/editor-state.js';
 import { defaultDocument, DOCUMENT_KEY, PREFERENCES_KEY } from '../src/ui/permalink.js';
-import { Scene } from '../src/core/scene.js';
+import { PRESETS } from '../src/core/config.js';
+import { PARTICLE_BUDGET, Scene } from '../src/core/scene.js';
 import { createProjector } from '../src/view/projectors.js';
 
 function setup() {
@@ -139,9 +140,13 @@ it('persists a pending edit when Redo commits it and discards the old future', (
 });
 
 // Exercise the actual HTML command wiring without starting a renderer or browser.
-function bindCommands(app) {
+function bindCommands(app, created = []) {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const element = () => ({ append() {}, dataset: {}, children: [], open: false });
+  const element = (tagName) => {
+    const node = { tagName, append() {}, dataset: {}, children: [], open: false };
+    created.push(node);
+    return node;
+  };
   app.el = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(([, id]) => [id, element()]));
   const commands = [...html.matchAll(/<button\b([^>]+)>/g)].flatMap(([, attributes]) => {
     const action = attributes.match(/data-action="([^"]+)"/)?.[1];
@@ -164,6 +169,43 @@ function bindCommands(app) {
   app.bind();
   return (action) => clicks.get(commands.find((button) => button.dataset.action === action))();
 }
+
+it('lazy-loads preset previews, which start inside the hidden inspector', () => {
+  const { app } = setup();
+  const created = [];
+  bindCommands(app, created);
+  const images = created.filter((node) => node.tagName === 'img');
+  expect(images).toHaveLength(PRESETS.length);
+  for (const image of images) expect(image).toMatchObject({ loading: 'lazy', decoding: 'async' });
+});
+
+it('writes the particle budget notice only when the count changes', () => {
+  const { app } = setup();
+  const writes = [];
+  app.el = {
+    budgetNotice: {
+      set hidden(value) {
+        writes.push(['hidden', value]);
+      },
+      set textContent(value) {
+        writes.push(['text', value]);
+      },
+    },
+  };
+  app.updateBudget();
+  app.updateBudget();
+  expect(writes).toEqual([['hidden', true]]);
+  writes.length = 0;
+  app.scene.config.numPoints = PARTICLE_BUDGET;
+  app.updateBudget();
+  app.updateBudget();
+  const count = app.scene.particleCount;
+  expect(count).toBeGreaterThan(PARTICLE_BUDGET);
+  expect(writes).toEqual([
+    ['hidden', false],
+    ['text', count + ' particles · rendering may slow down'],
+  ]);
+});
 
 it('wires HTML buttons and keyboard shortcuts to the same editor commands', () => {
   const { app } = setup();
