@@ -1,0 +1,276 @@
+{
+  "defaults": {
+    "spawnMode": "generative",
+    "numPoints": 72,
+    "speed": 0.5,
+    "planeAngle": 0.2617993877991494,
+    "innerRatio": 0.1,
+    "ringSpacing": 0.08,
+    "circleInterval": 0.8,
+    "maxRings": 12,
+    "fadeDuration": 1,
+    "ringCount": 12,
+    "shape": "icosahedron",
+    "size": 3,
+    "lineWidth": 1,
+    "chordAlpha": 0.14,
+    "color": "auto",
+    "chromaticChords": false,
+    "glow": false,
+    "edgeFrequency": 3500,
+    "trailHalfLife": 0.12
+  },
+  "presets": [
+    {
+      "id": "default",
+      "label": "Default",
+      "values": {}
+    },
+    {
+      "id": "armature",
+      "label": "Armature",
+      "values": {
+        "numPoints": 24,
+        "planeAngle": 1.2566370614359172,
+        "ringSpacing": 0.11,
+        "maxRings": 8,
+        "ringCount": 8,
+        "speed": 0.2,
+        "size": 4.5,
+        "chordAlpha": 0.05,
+        "trailHalfLife": 0.03,
+        "edgeFrequency": 5200
+      }
+    },
+    {
+      "id": "weave",
+      "label": "Weave",
+      "values": {
+        "numPoints": 118,
+        "planeAngle": 0.13962634015954636,
+        "ringSpacing": 0.03,
+        "maxRings": 18,
+        "ringCount": 18,
+        "speed": 0.35,
+        "size": 1,
+        "lineWidth": 0.5,
+        "chordAlpha": 0.05,
+        "trailHalfLife": 0.19,
+        "edgeFrequency": 900
+      }
+    },
+    {
+      "id": "exposure",
+      "label": "Exposure",
+      "values": {
+        "numPoints": 60,
+        "planeAngle": 0.5235987755982988,
+        "ringSpacing": 0.065,
+        "maxRings": 14,
+        "ringCount": 14,
+        "speed": 1.7,
+        "size": 2,
+        "chordAlpha": 0,
+        "trailHalfLife": 0.38,
+        "edgeFrequency": 2400
+      }
+    }
+  ],
+  "ranges": {
+    "numPoints": [
+      {
+        "min": 3,
+        "max": 128,
+        "step": 1
+      },
+      {
+        "min": 3,
+        "max": 240,
+        "step": 1
+      }
+    ],
+    "speed": [
+      {
+        "min": 0,
+        "max": 2.5,
+        "step": 0.05
+      },
+      {
+        "min": 0,
+        "max": 4,
+        "step": 0.05
+      }
+    ],
+    "size": [
+      {
+        "min": 1,
+        "max": 7,
+        "step": 0.5
+      },
+      {
+        "min": 1,
+        "max": 12,
+        "step": 0.5
+      }
+    ],
+    "lineWidth": [
+      {
+        "min": 0.5,
+        "max": 5,
+        "step": 0.1
+      },
+      {
+        "min": 0.5,
+        "max": 12,
+        "step": 0.1
+      }
+    ],
+    "chordAlpha": [
+      {
+        "min": 0,
+        "max": 0.6,
+        "step": 0.01
+      },
+      {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      }
+    ],
+    "planeAngle": [
+      {
+        "min": 0,
+        "max": 120,
+        "step": 1
+      },
+      {
+        "min": 0,
+        "max": 270,
+        "step": 1
+      }
+    ],
+    "innerRatio": [
+      {
+        "min": 0,
+        "max": 80,
+        "step": 1
+      },
+      {
+        "min": 0,
+        "max": 95,
+        "step": 1
+      }
+    ],
+    "ringSpacing": [
+      {
+        "min": 1,
+        "max": 25,
+        "step": 0.5
+      },
+      {
+        "min": 0.5,
+        "max": 50,
+        "step": 0.5
+      }
+    ],
+    "circleInterval": [
+      {
+        "min": 0.2,
+        "max": 6,
+        "step": 0.1
+      },
+      {
+        "min": 0.2,
+        "max": 15,
+        "step": 0.1
+      }
+    ],
+    "maxRings": [
+      {
+        "min": 1,
+        "max": 25,
+        "step": 1
+      },
+      {
+        "min": 1,
+        "max": 48,
+        "step": 1
+      }
+    ],
+    "ringCount": [
+      {
+        "min": 1,
+        "max": 28,
+        "step": 1
+      },
+      {
+        "min": 1,
+        "max": 48,
+        "step": 1
+      }
+    ],
+    "edgeFrequency": [
+      {
+        "min": 200,
+        "max": 7000,
+        "step": 100
+      },
+      {
+        "min": 200,
+        "max": 12000,
+        "step": 100
+      }
+    ],
+    "trailHalfLife": [
+      {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      },
+      {
+        "min": 0,
+        "max": 3,
+        "step": 0.01
+      }
+    ]
+  },
+  "document": {
+    "version": 2,
+    "parameters": {
+      "spawnMode": "generative",
+      "numPoints": 72,
+      "speed": 0.5,
+      "planeAngle": 0.2617993877991494,
+      "innerRatio": 0.1,
+      "ringSpacing": 0.08,
+      "circleInterval": 0.8,
+      "maxRings": 12,
+      "fadeDuration": 1,
+      "ringCount": 12,
+      "shape": "icosahedron",
+      "size": 3,
+      "lineWidth": 1,
+      "chordAlpha": 0.14,
+      "color": "auto",
+      "chromaticChords": false,
+      "glow": false,
+      "edgeFrequency": 3500,
+      "trailHalfLife": 0.12
+    },
+    "view": "3d",
+    "rangeMode": "safe",
+    "camera": {
+      "yaw": -0.5235987755982988,
+      "pitch": 0.4363323129985824,
+      "zoom": 1,
+      "autoOrbit": true
+    },
+    "appearance": "dark"
+  },
+  "links": [
+    "v=2&view=3d&range=safe&appearance=dark&spawn=generative&numPoints=72&speed=0.5&size=3&lineWidth=1&chordAlpha=0.14&planeAngle=15&innerRatio=10&ringSpacing=8&circleInterval=0.8&maxRings=12&ringCount=12&edgeFrequency=3500&trailHalfLife=0.12&color=auto&shape=icosahedron&chromaticChords=0&glow=0&yaw=-29.999999999999996&pitch=25&zoom=1&orbit=1",
+    "v=2&view=3d&range=safe&appearance=dark&spawn=generative&numPoints=24&speed=0.2&size=4.5&lineWidth=1&chordAlpha=0.05&planeAngle=72&innerRatio=10&ringSpacing=11&circleInterval=0.8&maxRings=8&ringCount=8&edgeFrequency=5200&trailHalfLife=0.03&color=auto&shape=icosahedron&chromaticChords=0&glow=0&yaw=-29.999999999999996&pitch=25&zoom=1&orbit=1",
+    "v=2&view=3d&range=safe&appearance=dark&spawn=generative&numPoints=118&speed=0.35&size=1&lineWidth=0.5&chordAlpha=0.05&planeAngle=8&innerRatio=10&ringSpacing=3&circleInterval=0.8&maxRings=18&ringCount=18&edgeFrequency=900&trailHalfLife=0.19&color=auto&shape=icosahedron&chromaticChords=0&glow=0&yaw=-29.999999999999996&pitch=25&zoom=1&orbit=1",
+    "v=2&view=3d&range=safe&appearance=dark&spawn=generative&numPoints=60&speed=1.7&size=2&lineWidth=1&chordAlpha=0&planeAngle=30&innerRatio=10&ringSpacing=6.5&circleInterval=0.8&maxRings=14&ringCount=14&edgeFrequency=2400&trailHalfLife=0.38&color=auto&shape=icosahedron&chromaticChords=0&glow=0&yaw=-29.999999999999996&pitch=25&zoom=1&orbit=1"
+  ]
+}

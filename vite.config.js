@@ -35,6 +35,7 @@ export default defineConfig({
   server: {
     open: true,
   },
+  preview: { open: false },
   build: {
     target: 'es2022',
     outDir: 'dist',

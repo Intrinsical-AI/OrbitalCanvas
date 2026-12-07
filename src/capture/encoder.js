@@ -1,5 +1,5 @@
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat } from 'mediabunny';
-import { FILE_LIMIT, PAYLOAD_LIMIT } from './capture.js';
+import { FILE_LIMIT, PAYLOAD_LIMIT } from './spec.js';
 
 /**
  * WebCodecs export, isolated in its own module.
@@ -90,24 +90,6 @@ const AV1_LEVELS = [
 /** Build one encoding policy for capability checks and the actual encoder. */
 function encodingOptions(canvas, codec, fps, profile = 'main') {
   const { width, height } = canvas;
-  if (
-    !Number.isInteger(width) ||
-    width <= 0 ||
-    width > 1920 ||
-    !Number.isInteger(height) ||
-    height <= 0 ||
-    height > 1920 ||
-    width * height > REFERENCE_PIXELS ||
-    !Number.isFinite(fps) ||
-    fps <= 0 ||
-    fps > 120
-  )
-    throw new RangeError(
-      'Capture requires dimensions up to 1920 pixels / Full HD and FPS up to 120.'
-    );
-  if (!Object.hasOwn(BITRATE_FACTOR, codec)) throw new RangeError('Unknown capture codec.');
-  if (codec === 'avc' && !Object.hasOwn(AVC_PROFILES, profile))
-    throw new RangeError('Unknown H.264 profile.');
 
   const pixels = width * height;
   const bitrate = Math.max(
@@ -157,45 +139,32 @@ const CONTAINER = {
   vp8: { format: () => new WebMOutputFormat(), extension: 'webm' },
 };
 
-/**
- * @typedef {object} Encoding
- * @property {string} codec Codec id: `'avc'`, `'av1'`, `'vp9'` or `'vp8'`.
- * @property {'main'|'high'|'baseline'} [profile] Present for H.264 only.
- */
-
-/**
- * Pick the best codec, and for H.264 the first working profile, that this browser can
- * actually encode at the given canvas size. Pass the result's `profile` on to `encode`.
- *
- * @param {HTMLCanvasElement|OffscreenCanvas} canvas
- * @param {{fps?: number, format?: 'share'|'auto',
- *   onProbeFailure?: (failure: {codec: string, codecString: string, reason: string}) => void}} options
- *   `onProbeFailure` receives why each rejected configuration failed.
- * @returns {Promise<Encoding|null>} Null when nothing is encodable.
- */
-export async function selectEncoding(canvas, { fps = 30, format = 'share', onProbeFailure } = {}) {
-  if (format !== 'share' && format !== 'auto') throw new RangeError('Unknown capture format.');
-  if (typeof VideoEncoder === 'undefined') return null;
+/** Select using the same real-frame pipeline and exact encoder options as the export. */
+export async function selectEncoding(canvas, { fps, format }, onProbeFailure) {
   for (const codec of format === 'share' ? ['avc'] : CODEC_PREFERENCE) {
     for (const profile of codec === 'avc' ? AVC_PROFILE_ORDER : [undefined]) {
-      const options = encodingOptions(canvas, codec, fps, profile);
-      const reason = await probeFrame(canvas, codec, fps, options);
-      if (reason === null) return profile ? { codec, profile } : { codec };
-      onProbeFailure?.({ codec, codecString: options.fullCodecString ?? codec, reason });
+      const encoding = { codec, options: encodingOptions(canvas, codec, fps, profile) };
+      const reason = await probeFrame(canvas, encoding, fps);
+      if (reason === null) return encoding;
+      onProbeFailure?.({ codec, codecString: encoding.options.fullCodecString ?? codec, reason });
     }
   }
   return null;
 }
 
-/**
- * Codec-only form of {@link selectEncoding}.
- *
- * @param {HTMLCanvasElement|OffscreenCanvas} canvas
- * @param {{fps?: number, format?: 'share'|'auto'}} [options]
- * @returns {Promise<string|null>} Codec id, or null when none is encodable.
- */
-export async function selectCodec(canvas, options) {
-  return (await selectEncoding(canvas, options))?.codec ?? null;
+function createOutput(canvas, { codec, options }, onEncodedPacket) {
+  const target = new BufferTarget();
+  const output = new Output({ format: CONTAINER[codec].format(), target });
+  const source = new CanvasSource(canvas, { codec, ...options, onEncodedPacket });
+  return { output, target, source };
+}
+
+async function cancelOutput(output) {
+  try {
+    await output?.cancel();
+  } catch (error) {
+    console.error('Capture cleanup failed', error);
+  }
 }
 
 /**
@@ -203,112 +172,69 @@ export async function selectCodec(canvas, options) {
  *
  * @returns {Promise<string|null>} Null on success, otherwise why the probe failed.
  */
-async function probeFrame(canvas, codec, fps, options) {
-  const output = new Output({ format: CONTAINER[codec].format(), target: new BufferTarget() });
+async function probeFrame(canvas, encoding, fps) {
+  let output;
   let packets = 0;
-  const source = new CanvasSource(canvas, {
-    codec,
-    ...options,
-    onEncodedPacket: () => {
-      packets++;
-    },
-  });
   try {
-    output.addVideoTrack(source, { frameRate: fps });
+    const job = createOutput(canvas, encoding, () => {
+      packets++;
+    });
+    output = job.output;
+    output.addVideoTrack(job.source, { frameRate: fps });
     await output.start();
-    await source.add(0, 1 / fps);
+    await job.source.add(0, 1 / fps);
     await output.finalize();
     return packets > 0 ? null : 'The encoder produced no output for a test frame.';
   } catch (error) {
-    try {
-      await output.cancel();
-    } catch (cleanupError) {
-      console.error('Capture probe cleanup failed', cleanupError);
-    }
+    await cancelOutput(output);
     return String(error?.message || error || 'Unknown encoder error.');
   }
 }
 
-/**
- * Encode a fixed number of frames, driving the animation at a constant `dt`.
- *
- * Because the exporter owns the clock, the output contains exactly `duration * fps` frames
- * no matter how long each frame takes to render, and encoding can run faster than real
- * time. `MediaRecorder` cannot offer either property.
- *
- * @param {object} options
- * @param {HTMLCanvasElement|OffscreenCanvas} options.canvas
- * @param {string} options.codec
- * @param {'main'|'high'|'baseline'} [options.profile='main'] H.264 profile from `selectEncoding`.
- * @param {number} options.fps
- * @param {number} options.duration Seconds.
- * @param {(dt: number) => void} options.renderFrame
- * @param {(progress: number) => void} options.onProgress
- * @param {(phase: string) => void} [options.onPhase]
- * @returns {Promise<{buffer: ArrayBuffer, mimeType: string, extension: string, frames: number}>}
- */
+/** Fixed frame timestamps; the worker owns the clock and cancellation. */
 export async function encode({
   canvas,
-  codec,
-  profile = 'main',
+  encoding,
   fps,
   duration,
   renderFrame,
   onProgress,
   onPhase,
-  payloadLimit = PAYLOAD_LIMIT,
 }) {
-  const options = encodingOptions(canvas, codec, fps, profile);
-  const container = CONTAINER[codec];
-  const target = new BufferTarget();
-  const output = new Output({ format: container.format(), target });
   let payloadBytes = 0;
   let sizeError = null;
-  const source = new CanvasSource(canvas, {
-    codec,
-    ...options,
-    onEncodedPacket(packet) {
-      payloadBytes += packet.data.byteLength;
-      if (payloadBytes > payloadLimit)
-        sizeError = new Error(
-          'Capture exceeded the 60 MiB limit. Reduce duration, FPS or resolution.'
-        );
-    },
+  const { output, target, source } = createOutput(canvas, encoding, (packet) => {
+    payloadBytes += packet.data.byteLength;
+    if (payloadBytes > PAYLOAD_LIMIT)
+      sizeError = new Error(
+        'Capture exceeded the 60 MiB limit. Reduce duration, FPS or resolution.'
+      );
   });
-
-  const totalFrames = Math.max(1, Math.round(duration * fps));
+  const totalFrames = duration * fps;
   const dt = 1 / fps;
-
   try {
     output.addVideoTrack(source, { frameRate: fps });
     await output.start();
     for (let frame = 0; frame < totalFrames; frame++) {
       renderFrame(frame === 0 ? 0 : dt);
-      // Awaiting is the backpressure signal: it resolves once the encoder and writer are
-      // ready for more, and it yields so the progress indicator can repaint.
+      // Awaiting provides backpressure from the encoder and writer.
       await source.add(frame * dt, dt);
       if (sizeError) throw sizeError;
-      onProgress?.((frame + 1) / totalFrames);
+      onProgress((frame + 1) / totalFrames);
     }
-    onPhase?.('finalizing');
+    onPhase('finalizing');
     await output.finalize();
     if (sizeError) throw sizeError;
   } catch (error) {
-    try {
-      await output.cancel();
-    } catch (cleanupError) {
-      console.error('Capture cleanup failed', cleanupError);
-    }
+    await cancelOutput(output);
     throw error;
   }
-
   if (!target.buffer?.byteLength) throw new Error('Capture produced no video data.');
   if (target.buffer.byteLength > FILE_LIMIT)
     throw new Error('Capture exceeded the 64 MiB file limit.');
   return {
     buffer: target.buffer,
     mimeType: output.format.mimeType,
-    extension: container.extension,
-    frames: totalFrames,
+    extension: CONTAINER[encoding.codec].extension,
   };
 }

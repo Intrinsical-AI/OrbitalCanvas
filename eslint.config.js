@@ -34,7 +34,7 @@ export default [
     },
   },
   {
-    files: ['scripts/*.mjs'],
+    files: ['tests/browser/**/*.js'],
     languageOptions: { globals: globals.browser },
   },
 ];

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { CameraInteraction } from '../src/ui/camera-interaction.js';
-import { EditorState } from '../src/ui/editor-state.js';
-import { defaultDocument } from '../src/ui/permalink.js';
+import { Editor } from '../src/model/editor.js';
+import { defaultDocument } from '../src/model/document.js';
 
 function emit(target, type, fields = {}) {
   const event = new Event(type, { cancelable: true });
@@ -12,6 +12,7 @@ function emit(target, type, fields = {}) {
 
 class Canvas extends EventTarget {
   captures = new Set();
+  clientHeight = 480;
   focus() {}
   setPointerCapture(id) {
     this.captures.add(id);
@@ -26,7 +27,7 @@ class Canvas extends EventTarget {
 
 function setup() {
   vi.stubGlobal('window', new EventTarget());
-  const editor = new EditorState(defaultDocument());
+  const editor = new Editor(defaultDocument());
   const canvas = new Canvas();
   const persist = vi.fn();
   const listeners = [];
@@ -34,12 +35,8 @@ function setup() {
     editor,
     doc: new EventTarget(),
     el: { canvas },
-    dirty: false,
     get document() {
       return editor.document;
-    },
-    get camera() {
-      return editor.camera;
     },
     on(target, type, handler, options) {
       listeners.push({ target, type, handler });
@@ -47,18 +44,12 @@ function setup() {
     },
     begin: vi.fn((label) => editor.begin(label)),
     commit: vi.fn(() => {
-      const changed = editor.commit();
-      if (changed || app.dirty) {
-        persist(editor.liveDocument());
-        app.dirty = false;
-      }
-      return changed;
+      const entry = editor.commit();
+      if (entry) persist(structuredClone(editor.document));
+      return entry;
     }),
     cancelEdit: vi.fn(() => editor.cancel()),
-    changed: vi.fn(() => {
-      app.dirty = true;
-    }),
-    requestDraw: vi.fn(),
+    edit: vi.fn((patch) => editor.edit(patch)),
     recenter: vi.fn(),
   };
   const interaction = new CameraInteraction(app);
@@ -85,24 +76,63 @@ it('groups a wheel burst until 250 ms of inactivity and persists only at the end
     if (i < 2) vi.advanceTimersByTime(100);
   }
   expect(interaction.active).toBe(true);
-  expect(editor.history.past).toHaveLength(0);
+  expect(editor.past).toHaveLength(0);
   expect(persist).not.toHaveBeenCalled();
-  expect(app.changed).toHaveBeenCalledTimes(3);
-  expect(app.requestDraw).toHaveBeenCalledTimes(3);
-  expect(app.requestDraw).toHaveBeenLastCalledWith({ clear: true });
+  expect(app.edit).toHaveBeenCalledTimes(3);
   vi.advanceTimersByTime(249);
   expect(persist).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
   expect(interaction.active).toBe(false);
-  expect(editor.history.past).toHaveLength(1);
+  expect(editor.past).toHaveLength(1);
   expect(persist).toHaveBeenCalledTimes(1);
   editor.undo();
-  expect(editor.camera.zoom).toBe(1);
+  expect(editor.document.camera.zoom).toBe(1);
+});
+
+it('makes wheel zoom proportional to total displacement, not event count', () => {
+  vi.useFakeTimers();
+  const zoom = (deltas, deltaMode = 0) => {
+    const { editor, canvas, persist } = setup();
+    for (const deltaY of deltas) emit(canvas, 'wheel', { deltaY, deltaMode });
+    expect(persist).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(250);
+    expect(editor.past).toHaveLength(1);
+    expect(persist).toHaveBeenCalledOnce();
+    return editor.document.camera.zoom;
+  };
+  const single = zoom([-60]);
+  expect(single).toBeGreaterThan(1);
+  expect(single).toBeLessThan(3);
+  expect(zoom(Array(30).fill(-2))).toBeCloseTo(single, 12);
+  expect(zoom([60])).toBeCloseTo(1 / single, 12);
+  expect(zoom([100])).toBeCloseTo(1 / 1.08, 12);
+  expect(zoom([3], 1)).toBeCloseTo(zoom([48]), 12);
+  expect(zoom([0.1], 2)).toBeCloseTo(zoom([48]), 12);
+});
+
+it('ignores zero and non-finite wheel deltas and bounds extreme zoom', () => {
+  vi.useFakeTimers();
+  const { editor, canvas, interaction, persist } = setup();
+  for (const deltaY of [0, NaN, Infinity, -Infinity]) {
+    expect(emit(canvas, 'wheel', { deltaY, deltaMode: 0 }).defaultPrevented).toBe(false);
+  }
+  expect(interaction.active).toBe(false);
+  expect(persist).not.toHaveBeenCalled();
+  emit(canvas, 'wheel', { deltaY: -Number.MAX_VALUE, deltaMode: 0 });
+  expect(editor.document.camera.zoom).toBe(3);
+  emit(canvas, 'wheel', { deltaY: Number.MAX_VALUE, deltaMode: 0 });
+  expect(editor.document.camera.zoom).toBe(0.25);
+  vi.advanceTimersByTime(250);
+  expect(persist).toHaveBeenCalledOnce();
+  editor.document.view = '2d';
+  expect(emit(canvas, 'wheel', { deltaY: -60, deltaMode: 0 }).defaultPrevented).toBe(false);
+  expect(interaction.active).toBe(false);
+  expect(editor.document.camera.zoom).toBe(0.25);
 });
 
 it('groups repeated keyboard movement until every held camera key is released', () => {
   const { editor, interaction, persist, keydown, keyup } = setup();
-  const before = editor.camera.pose(true);
+  const before = structuredClone(editor.document.camera);
   expect(keydown('ArrowRight')).toBe(true);
   keydown('ArrowRight', 'ArrowRight', true);
   keydown('ArrowUp');
@@ -113,10 +143,10 @@ it('groups repeated keyboard movement until every held camera key is released', 
   expect(interaction.active).toBe(true);
   keyup('ArrowUp');
   expect(interaction.active).toBe(false);
-  expect(editor.history.past).toHaveLength(1);
+  expect(editor.past).toHaveLength(1);
   expect(persist).toHaveBeenCalledTimes(1);
   editor.undo();
-  expect(editor.camera.pose(true)).toEqual(before);
+  expect(structuredClone(editor.document.camera)).toEqual(before);
 });
 
 it('ends shifted zoom when the physical key is released after Shift', () => {
@@ -126,22 +156,22 @@ it('ends shifted zoom when the physical key is released after Shift', () => {
   expect(interaction.active).toBe(true);
   keyup('=', 'Equal');
   expect(interaction.active).toBe(false);
-  expect(editor.history.pending).toBeNull();
-  expect(editor.history.past).toHaveLength(1);
+  expect(editor.pending).toBeNull();
+  expect(editor.past).toHaveLength(1);
   expect(persist).toHaveBeenCalledTimes(1);
 });
 
 it('pointer cancellation restores the live gesture start without adding history', () => {
   const { app, editor, canvas, interaction, pointer } = setup();
-  editor.camera.update(10, true);
-  const before = editor.camera.pose(true);
+  editor.document.camera.yaw += 1.2;
+  const before = structuredClone(editor.document.camera);
   pointer('pointerdown', 1, 20, 30);
   pointer('pointermove', 1, 60, 90);
-  expect(editor.camera.yaw).not.toBe(before.yaw);
+  expect(editor.document.camera.yaw).not.toBe(before.yaw);
   pointer('pointercancel', 1);
-  expect(editor.camera.pose(true)).toEqual(before);
-  expect(editor.history.pending).toBeNull();
-  expect(editor.history.past).toHaveLength(0);
+  expect(structuredClone(editor.document.camera)).toEqual(before);
+  expect(editor.pending).toBeNull();
+  expect(editor.past).toHaveLength(0);
   expect(interaction.active).toBe(false);
   expect(canvas.captures.size).toBe(0);
   expect(app.cancelEdit).toHaveBeenCalledTimes(1);
@@ -149,21 +179,21 @@ it('pointer cancellation restores the live gesture start without adding history'
 
 it('continues a pinch as an orbit from the remaining pointer without a jump', () => {
   const { app, editor, canvas, interaction, persist, pointer } = setup();
-  const before = editor.camera.pose(true);
+  const before = structuredClone(editor.document.camera);
   pointer('pointerdown', 1, 0, 0);
   pointer('pointerdown', 2, 100, 0);
   pointer('pointermove', 2, 200, 0);
-  expect(editor.camera.zoom).toBe(2);
-  expect(editor.camera.yaw).toBe(before.yaw);
+  expect(editor.document.camera.zoom).toBe(2);
+  expect(editor.document.camera.yaw).toBe(before.yaw);
   pointer('pointerup', 2, 200, 0);
   expect(interaction.active).toBe(true);
   expect(persist).not.toHaveBeenCalled();
   pointer('pointermove', 1, 10, 20);
-  expect(editor.camera.yaw).toBeCloseTo(before.yaw + 0.05, 12);
-  expect(editor.camera.pitch).toBeCloseTo(before.pitch + 0.1, 12);
-  expect(editor.camera.zoom).toBe(2);
+  expect(editor.document.camera.yaw).toBeCloseTo(before.yaw + 0.05, 12);
+  expect(editor.document.camera.pitch).toBeCloseTo(before.pitch + 0.1, 12);
+  expect(editor.document.camera.zoom).toBe(2);
   pointer('pointerup', 1, 10, 20);
-  expect(editor.history.past).toHaveLength(1);
+  expect(editor.past).toHaveLength(1);
   expect(persist).toHaveBeenCalledTimes(1);
   expect(canvas.captures.size).toBe(0);
   expect(app.cancelEdit).not.toHaveBeenCalled();
@@ -174,28 +204,26 @@ it('finishes the camera edit and releases captures before a separate action begi
   pointer('pointerdown', 1, 0, 0);
   pointer('pointermove', 1, 20, 30);
   pointer('pointerdown', 2, 100, 0);
-  const pose = editor.camera.pose(true);
+  const pose = structuredClone(editor.document.camera);
   interaction.finish();
   expect(canvas.captures.size).toBe(0);
   expect(interaction.active).toBe(false);
   expect(app.cancelEdit).not.toHaveBeenCalled();
   expect(persist).toHaveBeenCalledTimes(1);
   app.begin('size');
-  editor.document.parameters.size = 5;
-  editor.apply();
-  app.changed();
+  app.edit({ parameters: { size: 5 } });
   app.commit();
   pointer('pointermove', 1, 500, 500);
   pointer('pointerup', 1);
   interaction.finish();
-  expect(editor.camera.pose(true)).toEqual(pose);
-  expect(editor.history.past).toHaveLength(2);
+  expect(structuredClone(editor.document.camera)).toEqual(pose);
+  expect(editor.past).toHaveLength(2);
   expect(persist).toHaveBeenCalledTimes(2);
   editor.undo();
   expect(editor.document.parameters.size).toBe(3);
-  expect(editor.camera.pose(true)).toEqual(pose);
+  expect(structuredClone(editor.document.camera)).toEqual(pose);
   editor.undo();
-  expect(editor.camera.pose(true)).toEqual(defaultDocument().camera);
+  expect(structuredClone(editor.document.camera)).toEqual(defaultDocument().camera);
 });
 
 it('canvas blur commits a keyboard gesture once even when keyup arrives later', () => {
@@ -203,7 +231,7 @@ it('canvas blur commits a keyboard gesture once even when keyup arrives later', 
   keydown('ArrowRight');
   emit(canvas, 'blur');
   expect(interaction.active).toBe(false);
-  expect(editor.history.past).toHaveLength(1);
+  expect(editor.past).toHaveLength(1);
   expect(persist).toHaveBeenCalledTimes(1);
   keyup('ArrowRight');
   expect(persist).toHaveBeenCalledTimes(1);
@@ -217,19 +245,19 @@ it('window blur commits a pointer gesture and releases its capture', () => {
   emit(globalThis.window, 'blur');
   expect(interaction.active).toBe(false);
   expect(canvas.captures.size).toBe(0);
-  expect(editor.history.past).toHaveLength(1);
+  expect(editor.past).toHaveLength(1);
   expect(persist).toHaveBeenCalledTimes(1);
 });
 
 it('unexpected loss of pointer capture cancels the gesture without retaining its edit', () => {
   const { app, editor, canvas, interaction, pointer } = setup();
-  const before = editor.camera.pose(true);
+  const before = structuredClone(editor.document.camera);
   pointer('pointerdown', 1, 10, 20);
   pointer('pointermove', 1, 30, 40);
   canvas.releasePointerCapture(1);
   expect(interaction.active).toBe(false);
-  expect(editor.camera.pose(true)).toEqual(before);
-  expect(editor.history.past).toHaveLength(0);
+  expect(structuredClone(editor.document.camera)).toEqual(before);
+  expect(editor.past).toHaveLength(0);
   expect(app.cancelEdit).toHaveBeenCalledTimes(1);
 });
 
@@ -238,14 +266,14 @@ it('switching from wheel to pointer closes the first edit and cancels its idle t
   const { editor, canvas, interaction, persist, pointer } = setup();
   emit(canvas, 'wheel', { deltaY: 40 });
   pointer('pointerdown', 1, 10, 20);
-  expect(editor.history.past).toHaveLength(1);
+  expect(editor.past).toHaveLength(1);
   expect(persist).toHaveBeenCalledTimes(1);
   vi.advanceTimersByTime(1000);
   expect(interaction.active).toBe(true);
   expect(persist).toHaveBeenCalledTimes(1);
   pointer('pointermove', 1, 30, 40);
   pointer('pointerup', 1);
-  expect(editor.history.past).toHaveLength(2);
+  expect(editor.past).toHaveLength(2);
   expect(persist).toHaveBeenCalledTimes(2);
 });
 
@@ -254,15 +282,13 @@ it.each(['pointer', 'wheel'])(
   (mode) => {
     vi.useFakeTimers();
     const { app, editor, canvas, interaction, persist, pointer } = setup();
-    const before = editor.camera.pose(true);
+    const before = structuredClone(editor.document.camera);
     const focus = vi.spyOn(canvas, 'focus').mockImplementationOnce(() => {
       // The previous number field's blur runs App.changeParameter before canvas interaction.
       interaction.finish();
       app.commit();
-      app.begin('change size');
-      editor.document.parameters.size = 5;
-      editor.apply();
-      app.changed();
+      app.begin('Particle size');
+      app.edit({ parameters: { size: 5 } });
       app.commit();
     });
     if (mode === 'pointer') {
@@ -273,20 +299,20 @@ it.each(['pointer', 'wheel'])(
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
     expect(interaction.active).toBe(true);
     expect(editor.document.parameters.size).toBe(5);
-    expect(editor.history.past).toHaveLength(1);
+    expect(editor.past).toHaveLength(1);
     expect(persist).toHaveBeenCalledTimes(1);
     if (mode === 'pointer') {
-      expect(editor.camera.yaw).toBeCloseTo(before.yaw + 0.1, 12);
+      expect(editor.document.camera.yaw).toBeCloseTo(before.yaw + 0.1, 12);
       pointer('pointerup', 1, 30, 40);
     } else {
-      expect(editor.camera.zoom).toBeLessThan(before.zoom);
+      expect(editor.document.camera.zoom).toBeLessThan(before.zoom);
       vi.advanceTimersByTime(250);
     }
     expect(interaction.active).toBe(false);
-    expect(editor.history.past).toHaveLength(2);
+    expect(editor.past).toHaveLength(2);
     expect(persist).toHaveBeenCalledTimes(2);
     editor.undo();
-    expect(editor.camera.pose(true)).toEqual(before);
+    expect(structuredClone(editor.document.camera)).toEqual(before);
     expect(editor.document.parameters.size).toBe(5);
     editor.undo();
     expect(editor.document.parameters.size).toBe(3);

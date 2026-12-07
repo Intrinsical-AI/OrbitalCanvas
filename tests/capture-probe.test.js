@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { selectCodec } from '../src/ui/webcodecs-export.js';
+import { selectEncoding } from '../src/capture/encoder.js';
 
 // The actual CanvasSource, output and WebM muxer exercise configuration and cleanup.
 // Only the browser's native canvas, frame and encoder resources are replaced.
@@ -73,9 +73,8 @@ describe('real capture capability path', () => {
     'uses exact FPS and releases native resources after %s',
     async (phase) => {
       const { canvas, frames, encoders, isConfigSupported } = nativeResources(phase);
-      await expect(selectCodec(canvas, { fps: 60, format: 'auto' })).resolves.toBe(
-        phase === 'success' ? 'vp9' : null
-      );
+      const encoding = await selectEncoding(canvas, { fps: 60, format: 'auto' });
+      expect(encoding?.codec ?? null).toBe(phase === 'success' ? 'vp9' : null);
       expect(isConfigSupported).toHaveBeenCalled();
       for (const [config] of isConfigSupported.mock.calls) {
         expect(config).toMatchObject({ width: 640, height: 480, framerate: 60, alpha: 'discard' });

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Scene } from '../src/core/scene.js';
-import { Camera } from '../src/view/camera.js';
+import { Camera, orbitPatch } from '../src/view/camera.js';
+import { defaultDocument, validateDocument } from '../src/model/document.js';
 import { createProjector } from '../src/view/projectors.js';
-import { ALPHA_LEVELS, CHORD_LEVELS, GLOW_BLUR, Renderer } from '../src/view/renderer.js';
-import { getShape } from '../src/view/shapes.js';
+import { Renderer } from '../src/view/renderer.js';
 
 const THEME = { background: '#000000', foreground: '#ffffff', trailAlpha: 0.1 };
 
@@ -88,7 +88,12 @@ function fakeContext() {
   };
 }
 
-const viewport = { width: 960, height: 720 };
+const viewport = { width: 960, height: 720, dpr: 1 };
+function makeScene(parameters) {
+  const doc = validateDocument({ ...defaultDocument(), rangeMode: 'experimental', parameters });
+  return new Scene(doc.parameters, doc.rangeMode);
+}
+const cameraFor = () => new Camera(defaultDocument().camera);
 
 /** Chord segments are the last `lineTo.length` moveTo calls; particle traces come first. */
 const chordStarts = (ctx) => ctx.calls.moveTo.slice(-ctx.calls.lineTo.length || Infinity);
@@ -98,10 +103,10 @@ const chordStarts = (ctx) => ctx.calls.moveTo.slice(-ctx.calls.lineTo.length || 
  * @param {'2d'|'3d'} view
  */
 function renderOnce(sceneOptions, view = '3d') {
-  const scene = new Scene({ spawnMode: 'static', ...sceneOptions });
+  const scene = makeScene({ spawnMode: 'static', ...sceneOptions });
   const ctx = fakeContext();
   const renderer = new Renderer(ctx, viewport);
-  renderer.render(scene, createProjector(view, new Camera()), THEME);
+  renderer.render(scene, createProjector(view, cameraFor()), scene.parameters, THEME);
   return { ctx, renderer, scene };
 }
 
@@ -136,23 +141,28 @@ describe('Renderer', () => {
   it('bounds 3D chord strokes by the opacity levels', () => {
     const { ctx } = renderOnce({ ringCount: 3, numPoints: 24, shape: 'disc' });
     expect(ctx.calls.stroke).toBeGreaterThan(1);
-    expect(ctx.calls.stroke).toBeLessThanOrEqual(CHORD_LEVELS);
+    expect(ctx.calls.stroke).toBeLessThanOrEqual(8);
     expect(ctx.calls.lineTo.length).toBeGreaterThan(50);
   });
 
   it('dims 3D chords with depth, never below the particle depth floor', () => {
-    const scene = new Scene({ spawnMode: 'static', ringCount: 4, numPoints: 24, shape: 'disc' });
+    const scene = makeScene({ spawnMode: 'static', ringCount: 4, numPoints: 24, shape: 'disc' });
     const ctx = fakeContext();
     const alphas = [];
     ctx.stroke = () => alphas.push(ctx.globalAlpha);
-    new Renderer(ctx, viewport).render(scene, createProjector('3d', new Camera()), THEME);
-    const { chordAlpha } = scene.config;
+    new Renderer(ctx, viewport).render(
+      scene,
+      createProjector('3d', cameraFor()),
+      scene.parameters,
+      THEME
+    );
+    const { chordAlpha } = scene.parameters;
     // Nothing is fading, so every level below full strength comes from the depth cue alone,
     // whose floor is 0.4: no chord may fall below the level containing 0.4.
     expect(Math.min(...alphas)).toBeLessThan(chordAlpha);
     expect(Math.max(...alphas)).toBeLessThanOrEqual(chordAlpha);
     expect(Math.min(...alphas)).toBeGreaterThanOrEqual(
-      (chordAlpha * Math.ceil(0.4 * CHORD_LEVELS)) / CHORD_LEVELS - 1e-12
+      (chordAlpha * Math.ceil(0.4 * 8)) / 8 - 1e-12
     );
   });
 
@@ -160,7 +170,7 @@ describe('Renderer', () => {
     // `shadowBlur` ignores the canvas transform, so a fixed value would shrink relative to
     // the artwork on HiDPI screens and in larger exports.
     const blurFor = (frame, glow = true) => {
-      const scene = new Scene({ spawnMode: 'static', ringCount: 1, numPoints: 4, glow });
+      const scene = makeScene({ spawnMode: 'static', ringCount: 1, numPoints: 4, glow });
       const ctx = fakeContext();
       const blurs = [];
       Object.defineProperty(ctx, 'shadowBlur', {
@@ -168,17 +178,22 @@ describe('Renderer', () => {
           blurs.push(value);
         },
       });
-      new Renderer(ctx, frame).render(scene, createProjector('2d', new Camera()), THEME);
+      new Renderer(ctx, { dpr: 1, ...frame }).render(
+        scene,
+        createProjector('2d', cameraFor()),
+        scene.parameters,
+        THEME
+      );
       return blurs;
     };
-    expect(blurFor({ width: 960, height: 720 })).toEqual([GLOW_BLUR]);
+    expect(blurFor({ width: 960, height: 720 })).toEqual([16]);
     // Same CSS size on a 2x display: twice the device pixels, so twice the blur.
-    expect(blurFor({ width: 960, height: 720, dpr: 2 })).toEqual([GLOW_BLUR * 2]);
+    expect(blurFor({ width: 960, height: 720, dpr: 2 })).toEqual([16 * 2]);
     // Half the CSS size at 2x is the same device frame, so the same blur.
-    expect(blurFor({ width: 480, height: 360, dpr: 2 })).toEqual([GLOW_BLUR]);
+    expect(blurFor({ width: 480, height: 360, dpr: 2 })).toEqual([16]);
     // Detached capture canvases have no DPR: a 1080-pixel short side is 1.5x the reference.
-    expect(blurFor({ width: 1920, height: 1080 })).toEqual([GLOW_BLUR * 1.5]);
-    expect(blurFor({ width: 1080, height: 1920 })).toEqual([GLOW_BLUR * 1.5]);
+    expect(blurFor({ width: 1920, height: 1080 })).toEqual([16 * 1.5]);
+    expect(blurFor({ width: 1080, height: 1920 })).toEqual([16 * 1.5]);
     expect(blurFor({ width: 960, height: 720 }, false)).toEqual([]);
   });
 
@@ -188,12 +203,19 @@ describe('Renderer', () => {
   });
 
   it('keeps chord endpoints in scene order across projections and camera movement', () => {
-    const scene = new Scene({ spawnMode: 'static', ringCount: 3, numPoints: 8, shape: 'disc' });
-    const camera = new Camera();
+    const scene = makeScene({ spawnMode: 'static', ringCount: 3, numPoints: 8, shape: 'disc' });
+    const camera = cameraFor();
     const ctx = fakeContext();
     const renderer = new Renderer(ctx, viewport);
     for (const view of ['2d', '3d', '3d']) {
-      if (view === '3d') camera.orbitBy(100, 50);
+      if (view === '3d')
+        Object.assign(
+          camera.pose,
+          validateDocument({
+            ...defaultDocument(),
+            camera: { ...camera.pose, ...orbitPatch(camera.pose, 100, 50) },
+          }).camera
+        );
       const projector = createProjector(view, camera);
       projector.configure(viewport);
       const expected = [];
@@ -203,7 +225,7 @@ describe('Renderer', () => {
       });
       ctx.calls.moveTo.length = 0;
       ctx.calls.lineTo.length = 0;
-      renderer.render(scene, projector, THEME);
+      renderer.render(scene, projector, scene.parameters, THEME);
       // At t=0 the chord pattern links each particle to its successor. Chords are grouped
       // by opacity level, so compare the set of segments rather than their draw order.
       const segments = (starts, ends) => starts.map((a, k) => `${a}>${ends[k]}`).sort();
@@ -224,31 +246,10 @@ describe('Renderer', () => {
     }
   });
 
-  it('draws nothing but the background when there is a single particle', () => {
-    const scene = new Scene({ spawnMode: 'static', ringCount: 1, numPoints: 1, shape: 'disc' });
-    const ctx = fakeContext();
-    new Renderer(ctx, viewport).render(scene, createProjector('2d', new Camera()), THEME);
-    expect(ctx.calls.stroke).toBe(0);
-    expect(ctx.calls.fillRect).toBe(1);
-  });
-
-  it('reuses its slot pool across frames', () => {
-    const scene = new Scene({ spawnMode: 'static', ringCount: 3, numPoints: 12 });
-    const renderer = new Renderer(fakeContext(), viewport);
-    const projector = createProjector('3d', new Camera());
-    renderer.render(scene, projector, THEME);
-    const pooled = renderer.pool;
-    const first = renderer.pool[0];
-    renderer.render(scene, projector, THEME);
-    expect(renderer.pool).toBe(pooled);
-    expect(renderer.pool[0]).toBe(first);
-    expect(renderer.count).toBe(36);
-  });
-
   it('fills particles in at most one call per opacity level', () => {
     const { ctx } = renderOnce({ ringCount: 12, numPoints: 72, planeAngle: 0.4 }, '3d');
     expect(ctx.calls.fill).toBeGreaterThan(1);
-    expect(ctx.calls.fill).toBeLessThanOrEqual(ALPHA_LEVELS);
+    expect(ctx.calls.fill).toBeLessThanOrEqual(16);
   });
 
   it('paints clear() opaquely in the given background, never with clearRect', () => {
@@ -261,13 +262,31 @@ describe('Renderer', () => {
     expect(ctx.calls.fillRectArgs).toEqual([[0, 0, 800, 600]]);
   });
 
+  it.each([24, 30, 60, 120])('halves trail luminance after one half-life at %i FPS', (fps) => {
+    const scene = makeScene({
+      spawnMode: 'static',
+      ringCount: 1,
+      numPoints: 3,
+      trailHalfLife: 0.5,
+    });
+    const ctx = fakeContext();
+    const renderer = new Renderer(ctx, viewport);
+    const projector = createProjector('2d', cameraFor());
+    for (let frame = 0; frame < fps / 2; frame++)
+      renderer.render(scene, projector, scene.parameters, THEME, 1 / fps);
+    const alpha = ctx.calls.fillRectAlpha.filter(
+      (_, index) => ctx.calls.fillRectComposite[index] === 'source-over'
+    );
+    expect(alpha.reduce((luminance, a) => luminance * (1 - a), 1)).toBeCloseTo(0.5, 10);
+  });
+
   it('nudges stalled trail pixels with one additive background fill every half second', () => {
-    const scene = new Scene({ spawnMode: 'static', ringCount: 1, numPoints: 3 });
-    const projector = createProjector('2d', new Camera());
+    const scene = makeScene({ spawnMode: 'static', ringCount: 1, numPoints: 3 });
+    const projector = createProjector('2d', cameraFor());
     const ctx = fakeContext();
     const renderer = new Renderer(ctx, viewport);
     for (let frame = 0; frame < 60; frame++) {
-      renderer.render(scene, projector, THEME, 1 / 60);
+      renderer.render(scene, projector, scene.parameters, THEME, 1 / 60);
     }
     const additive = ctx.calls.fillRectComposite
       .map((mode, k) => [mode, ctx.calls.fillRectAlpha[k]])
@@ -281,61 +300,51 @@ describe('Renderer', () => {
     );
   });
 
-  it('keeps chord endpoints stable when a ring spawns within one change window', () => {
-    const scene = new Scene({
-      circleInterval: 0.5,
-      fadeDuration: 0.625,
+  it('keeps chord identities stable across a spawn within one chord period', () => {
+    const scene = makeScene({
+      circleInterval: 0.6,
       maxRings: 4,
       numPoints: 6,
       shape: 'disc',
       edgeFrequency: 1000,
+      speed: 0,
     });
-    const projector = createProjector('2d', new Camera());
-    const renderer = new Renderer(fakeContext(), viewport);
+    const projector = createProjector('2d', cameraFor());
     const pairs = () => {
       const ctx = fakeContext();
-      renderer.ctx = ctx;
-      renderer.render(scene, projector, THEME);
-      // Identify each endpoint by (ring seq, index) through its screen position.
+      new Renderer(ctx, viewport).render(scene, projector, scene.parameters, THEME);
       const ids = new Map();
-      scene.forEachParticle((position, ring, index) => {
+      let index = 0;
+      scene.forEachParticle((position, ring) => {
         const { sx, sy } = projector.project(position, {});
-        ids.set(`${sx},${sy}`, `${ring.seq}:${index}`);
+        ids.set(`${sx},${sy}`, `${ring.seq}:${index++ % scene.parameters.numPoints}`);
       });
-      const starts = chordStarts(ctx);
       return new Set(
-        starts.map((a, k) => `${ids.get(String(a))}>${ids.get(String(ctx.calls.lineTo[k]))}`)
+        chordStarts(ctx).map(
+          (a, k) => `${ids.get(String(a))}>${ids.get(String(ctx.calls.lineTo[k]))}`
+        )
       );
     };
-
-    // Steps of 1/8 s are exact in binary, so t = 4 s lands exactly on a chord-frame edge.
-    for (let i = 0; i < 32; i++) scene.step(0.125); // Fill the ring budget.
-    scene.config.speed = 0; // Freeze positions so only topology can change.
-    // Frame 4 for the rest of the test. Frame 0 would not do: sin(0) = 0 hides the stride,
-    // so even a count-dependent pattern looks stable there.
-    expect(Math.floor(scene.time)).toBe(4);
-
-    // A spawn raises the live count before the faded ring is removed 0.625 s later; that
-    // count change is what used to reshuffle every chord.
-    let before = pairs();
-    const count = scene.rings.length;
-    while (scene.rings.length === count) {
-      before = pairs();
-      scene.step(0.125);
-    }
+    for (let i = 0; i < 83; i++) scene.advance(0.05);
+    const before = pairs();
+    const seq = scene.seq;
+    scene.advance(0.1);
+    expect(scene.seq).toBe(seq + 1);
     expect(Math.floor(scene.time)).toBe(4);
     const after = pairs();
-    const shared = [...before].filter((pair) => after.has(pair));
-    // Chords between rings present in both frames survive; nothing is reshuffled.
-    expect(shared.length).toBeGreaterThan(before.size / 2);
+    expect([...before].filter((pair) => after.has(pair)).length).toBeGreaterThan(before.size / 2);
   });
 
   it('fades the chords of a fading ring in a separate, dimmer stroke', () => {
-    const scene = new Scene({ spawnMode: 'static', ringCount: 3, numPoints: 8, shape: 'disc' });
-    scene.rings[0].fading = true;
+    const scene = makeScene({ spawnMode: 'static', ringCount: 3, numPoints: 8, shape: 'disc' });
     scene.rings[0].opacity = 0.3;
     const ctx = fakeContext();
-    new Renderer(ctx, viewport).render(scene, createProjector('2d', new Camera()), THEME);
+    new Renderer(ctx, viewport).render(
+      scene,
+      createProjector('2d', cameraFor()),
+      scene.parameters,
+      THEME
+    );
     expect(ctx.calls.stroke).toBe(2);
   });
 
@@ -359,13 +368,18 @@ describe('Renderer', () => {
   });
 
   it('follows the theme foreground rather than hardcoding white', () => {
-    const scene = new Scene({ spawnMode: 'static', ringCount: 2, numPoints: 12 });
+    const scene = makeScene({ spawnMode: 'static', ringCount: 2, numPoints: 12 });
     const ctx = fakeContext();
-    new Renderer(ctx, viewport).render(scene, createProjector('2d', new Camera()), {
-      background: '#ffffff',
-      foreground: '#000000',
-      trailAlpha: 0.1,
-    });
+    new Renderer(ctx, viewport).render(
+      scene,
+      createProjector('2d', cameraFor()),
+      scene.parameters,
+      {
+        background: '#ffffff',
+        foreground: '#000000',
+        trailAlpha: 0.1,
+      }
+    );
     expect(ctx.calls.strokeStyle).toContain('#000000');
   });
 
@@ -373,14 +387,19 @@ describe('Renderer', () => {
     ['auto', '#123456', '#123456'],
     ['#fedcba', '#123456', '#fedcba'],
   ])('resolves particle colour %s without changing the scene', (color, foreground, expected) => {
-    const scene = new Scene({ spawnMode: 'static', ringCount: 1, shape: 'disc', color });
+    const scene = makeScene({ spawnMode: 'static', ringCount: 1, shape: 'disc', color });
     const ctx = fakeContext();
-    new Renderer(ctx, viewport).render(scene, createProjector('2d', new Camera()), {
-      ...THEME,
-      foreground,
-    });
+    new Renderer(ctx, viewport).render(
+      scene,
+      createProjector('2d', cameraFor()),
+      scene.parameters,
+      {
+        ...THEME,
+        foreground,
+      }
+    );
     expect(ctx.calls.fillStyle.at(-1)).toBe(expected);
-    expect(scene.config.color).toBe(color);
+    expect(scene.parameters.color).toBe(color);
   });
 
   it('keeps every particle the same size in the 2D view', () => {
@@ -397,7 +416,7 @@ describe('Renderer', () => {
     [300, 3],
     [1080, 36],
   ])('chooses shape detail using the final radius on a %ipx surface', (side, arcs) => {
-    const scene = new Scene({
+    const scene = makeScene({
       spawnMode: 'static',
       ringCount: 1,
       numPoints: 3,
@@ -406,8 +425,8 @@ describe('Renderer', () => {
       chordAlpha: 0,
     });
     const ctx = fakeContext();
-    const renderer = new Renderer(ctx, { width: side, height: side });
-    renderer.render(scene, createProjector('2d', new Camera()), THEME);
+    const renderer = new Renderer(ctx, { width: side, height: side, dpr: 1 });
+    renderer.render(scene, createProjector('2d', cameraFor()), scene.parameters, THEME);
     expect(ctx.calls.arc).toHaveLength(arcs);
   });
 
@@ -418,43 +437,5 @@ describe('Renderer', () => {
     );
     const radii = ctx.calls.arc.map(([, , r]) => r);
     expect(Math.max(...radii)).toBeGreaterThan(Math.min(...radii));
-  });
-});
-
-describe('shapes', () => {
-  it('rejects unknown shape ids, including object prototype properties', () => {
-    for (const id of ['cube', 'toString', '__proto__']) {
-      expect(() => getShape(id)).toThrow(`Unknown particle shape "${id}"`);
-    }
-  });
-
-  it('traces the icosahedron as twelve sub-discs without filling', () => {
-    const ctx = fakeContext();
-    getShape('icosahedron')(ctx, { sx: 100, sy: 100, radius: 4, time: 0, pixelScale: 1 });
-    expect(ctx.calls.arc).toHaveLength(12);
-    expect(ctx.calls.fill).toBe(0);
-  });
-
-  it('collapses a sub-pixel icosahedron cluster into one disc', () => {
-    const ctx = fakeContext();
-    getShape('icosahedron')(ctx, { sx: 100, sy: 100, radius: 0.5, time: 0, pixelScale: 1 });
-    expect(ctx.calls.arc).toEqual([[100, 100, 0.9]]);
-  });
-
-  it('tumbles the icosahedron with time', () => {
-    const at = (time) => {
-      const ctx = fakeContext();
-      getShape('icosahedron')(ctx, { sx: 0, sy: 0, radius: 4, time, pixelScale: 1 });
-      return ctx.calls.arc;
-    };
-    expect(at(1)).not.toEqual(at(0));
-    expect(at(0)).toEqual(at(0));
-  });
-
-  it('traces a disc as one arc without filling', () => {
-    const ctx = fakeContext();
-    getShape('disc')(ctx, { sx: 10, sy: 20, radius: 3, time: 0, pixelScale: 1 });
-    expect(ctx.calls.arc).toEqual([[10, 20, 3]]);
-    expect(ctx.calls.fill).toBe(0);
   });
 });

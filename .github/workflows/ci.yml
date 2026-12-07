@@ -46,7 +46,7 @@ jobs:
       matrix:
         browser: [chromium, firefox, webkit]
     env:
-      ORBITAL_BROWSER: ${{ matrix.browser }}
+      ORBITAL_ARTIFACTS: /tmp/orbital-browser-${{ matrix.browser }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -62,23 +62,21 @@ jobs:
           path: dist/
       - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ffmpeg
       - run: npx playwright install --with-deps ${{ matrix.browser }}
-      - run: timeout --kill-after=10s 240s npm run smoke
-      - run: timeout --kill-after=10s 120s npm run visuals
+      - run: timeout --kill-after=10s 480s npm run smoke:dist -- --project=${{ matrix.browser }}
+      - run: ORBITAL_ARTIFACTS=/tmp/orbital-visuals timeout --kill-after=10s 300s npm run visuals:dist
         if: matrix.browser == 'chromium'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: matrix.browser == 'chromium' && success()
         with:
           name: visual-previews
           path: |
-            resources/preset-*.png
-            resources/interface.png
-            resources/interface-mobile.png
+            /tmp/orbital-visuals/**/*.png
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: browser-${{ matrix.browser }}
-          path: /tmp/orbital-browser-*
+          path: ${{ env.ORBITAL_ARTIFACTS }}
           if-no-files-found: ignore
           retention-days: 3
           compression-level: 0

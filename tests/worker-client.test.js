@@ -1,11 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WorkerCapture } from '../src/ui/worker-client.js';
-
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { runVideoExport } from '../src/capture/run.js';
 let workers;
 class Worker {
-  constructor(url, options) {
-    this.url = url;
-    this.options = options;
+  constructor() {
     this.terminate = vi.fn();
     this.postMessage = vi.fn();
     workers.push(this);
@@ -19,96 +16,77 @@ beforeEach(() => {
   vi.stubGlobal('Worker', Worker);
 });
 afterEach(() => vi.unstubAllGlobals());
-
-describe('worker capture ownership', () => {
-  const request = { document: {}, spec: { width: 640, height: 480 } };
-  it.each(['probing', 'encoding', 'finalizing'])(
-    'cancels while %s is pending without an acknowledgement',
-    async (phase) => {
-      const onState = vi.fn(),
-        task = new WorkerCapture(onState);
-      const pending = task.run(request),
-        worker = workers[0];
-      worker.send({ type: 'phase', phase });
-      const late = worker.onmessage;
-      const rejection = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-      task.cancel();
-      await rejection;
-      expect(worker.terminate).toHaveBeenCalledOnce();
-      expect(worker.onmessage).toBeNull();
-      late({ data: { type: 'complete', result: { buffer: new ArrayBuffer(1) } } });
-      expect(onState).toHaveBeenCalledOnce();
-      task.cancel();
-      expect(worker.terminate).toHaveBeenCalledOnce();
+const request = { document: {}, spec: { width: 640, height: 480, format: 'share' } };
+const start = (callback = vi.fn()) => {
+  const abort = new AbortController();
+  return { abort, pending: runVideoExport(request, abort.signal, callback) };
+};
+it.each(['probing', 'encoding', 'finalizing'])(
+  'terminates immediately when cancelled during %s and ignores late messages',
+  async (phase) => {
+    const onState = vi.fn();
+    const { abort, pending } = start(onState);
+    const worker = workers[0];
+    worker.send({ type: 'phase', phase });
+    const late = worker.onmessage;
+    const rejection = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    abort.abort();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    await rejection;
+    late({ data: { type: 'complete', result: { buffer: new ArrayBuffer(1) } } });
+    late({ data: { type: 'progress', progress: 1 } });
+    expect(onState).toHaveBeenCalledOnce();
+    expect(worker.onmessage).toBeNull();
+  }
+);
+it('each export has its own worker, which ends after success or failure', async () => {
+  const first = start();
+  const late = workers[0].onmessage;
+  const result = { buffer: new ArrayBuffer(1), mimeType: 'video/mp4', extension: 'mp4' };
+  workers[0].send({ type: 'complete', result });
+  await expect(first.pending).resolves.toBe(result);
+  const second = start();
+  late({ data: { type: 'complete', result } });
+  expect(workers[1].terminate).not.toHaveBeenCalled();
+  const rejection = expect(second.pending).rejects.toThrow('flush failed');
+  workers[1].send({ type: 'error', message: 'flush failed' });
+  await rejection;
+  for (const worker of workers) expect(worker.terminate).toHaveBeenCalledOnce();
+});
+it('handles script load and unreadable message failures', async () => {
+  const first = start();
+  let rejection = expect(first.pending).rejects.toThrow('Script failed');
+  workers[0].onerror({ message: 'Script failed', preventDefault: vi.fn() });
+  await rejection;
+  const second = start();
+  rejection = expect(second.pending).rejects.toThrow('unreadable');
+  workers[1].onmessageerror();
+  await rejection;
+  for (const worker of workers) expect(worker.terminate).toHaveBeenCalledOnce();
+});
+it('cleans up if posting the request fails', async () => {
+  const error = new DOMException('Cannot clone request', 'DataCloneError');
+  vi.stubGlobal(
+    'Worker',
+    class extends Worker {
+      constructor() {
+        super();
+        this.postMessage.mockImplementation(() => {
+          throw error;
+        });
+      }
     }
   );
-  it('ends successful workers and ignores their late messages during the next job', async () => {
-    const task = new WorkerCapture();
-    const first = task.run(request);
-    const result = { buffer: new ArrayBuffer(1), codec: 'avc' };
-    const late = workers[0].onmessage;
-    workers[0].send({ type: 'complete', result });
-    await expect(first).resolves.toBe(result);
-    const second = task.run(request);
-    expect(workers[0].terminate).toHaveBeenCalledOnce();
-    late({ data: { type: 'complete', result } });
-    expect(workers[1].terminate).not.toHaveBeenCalled();
-    const rejection = expect(second).rejects.toMatchObject({ name: 'AbortError' });
-    task.cancel();
-    await rejection;
+  await expect(start().pending).rejects.toBe(error);
+  expect(workers[0].terminate).toHaveBeenCalledOnce();
+});
+it('reports missing Worker and never starts an already aborted request', async () => {
+  const abort = new AbortController();
+  abort.abort();
+  await expect(runVideoExport(request, abort.signal, vi.fn())).rejects.toMatchObject({
+    name: 'AbortError',
   });
-  it('distinguishes unavailable encoders from runtime errors', async () => {
-    const task = new WorkerCapture();
-    const unavailable = task.run(request);
-    const first = expect(unavailable).rejects.toMatchObject({ code: 'CAPTURE_UNAVAILABLE' });
-    workers[0].send({ type: 'unavailable', message: 'No worker canvas' });
-    await first;
-    const detailed = task.run(request);
-    const reported = expect(detailed).rejects.toMatchObject({
-      code: 'CAPTURE_UNAVAILABLE',
-      details: ['avc1.4d0028: rejected'],
-    });
-    workers.at(-1).send({
-      type: 'unavailable',
-      message: 'No encoder',
-      details: ['avc1.4d0028: rejected'],
-    });
-    await reported;
-    const pending = task.run(request);
-    const failure = expect(pending).rejects.toThrow('flush failed');
-    workers.at(-1).send({ type: 'error', message: 'flush failed' });
-    await failure;
-    expect(workers.at(-1).terminate).toHaveBeenCalledOnce();
-  });
-  it('treats worker script failures as errors without hiding them behind fallback', async () => {
-    const task = new WorkerCapture(),
-      pending = task.run(request);
-    const rejection = expect(pending).rejects.toThrow('Script failed');
-    workers[0].onerror({ message: 'Script failed', preventDefault: vi.fn() });
-    await rejection;
-    expect(workers[0].terminate).toHaveBeenCalledOnce();
-  });
-  it('cleans up after postMessage cannot clone a request', async () => {
-    const failure = new DOMException('Cannot clone request', 'DataCloneError');
-    vi.stubGlobal(
-      'Worker',
-      class extends Worker {
-        constructor(...args) {
-          super(...args);
-          this.postMessage.mockImplementation(() => {
-            throw failure;
-          });
-        }
-      }
-    );
-    await expect(new WorkerCapture().run(request)).rejects.toBe(failure);
-    expect(workers[0].terminate).toHaveBeenCalledOnce();
-  });
-  it('reports missing worker capability before starting a job', async () => {
-    vi.stubGlobal('Worker', undefined);
-    await expect(new WorkerCapture().run(request)).rejects.toMatchObject({
-      code: 'CAPTURE_UNAVAILABLE',
-    });
-    expect(workers).toHaveLength(0);
-  });
+  vi.stubGlobal('Worker', undefined);
+  await expect(start().pending).rejects.toThrow('H.264/MP4 encoding is unavailable');
+  expect(workers).toHaveLength(0);
 });

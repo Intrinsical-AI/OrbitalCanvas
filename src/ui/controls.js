@@ -1,14 +1,33 @@
 import {
-  CONTROLS,
+  PARAMETERS,
   DEFAULTS,
-  SECTIONS,
-  formatValue,
   rangeBounds,
-  toDisplay,
-  toInternal,
-} from '../core/config.js';
+  displayValue,
+  fromDisplay,
+} from '../model/parameters.js';
+import { setAttribute, setProperty, setPressed } from './dom.js';
 
-const ESSENTIAL = ['numPoints', 'planeAngle', 'speed', 'size', 'chordAlpha', 'trailHalfLife'];
+// Presentation only. Domains, defaults and units conversion come from the model.
+const SECTIONS = { form: 'Form', motion: 'Motion', style: 'Style' };
+const FIELDS = [
+  ['numPoints', 'Particles per ring', null],
+  ['planeAngle', 'Plane tilt per ring', null, '°'],
+  ['speed', 'Speed', null, ' rad/s'],
+  ['size', 'Particle size', null],
+  ['chordAlpha', 'Chord opacity', null],
+  ['trailHalfLife', 'Trail length', null, ' s'],
+  ['lineWidth', 'Chord width', 'style'],
+  ['innerRatio', 'Inner hole', 'form', '%'],
+  ['ringSpacing', 'Ring spacing', 'form', '%'],
+  ['circleInterval', 'Spawn interval', 'motion', ' s'],
+  ['maxRings', 'Ring budget', 'form'],
+  ['ringCount', 'Ring count', 'form'],
+  ['edgeFrequency', 'Chord change rate', 'motion', ' ms'],
+  ['color', 'Particle colour', 'style'],
+  ['shape', 'Particle shape', 'style'],
+  ['chromaticChords', 'Chromatic chords', 'style'],
+  ['glow', 'Glow', 'style'],
+];
 const ADJUST_KEYS = [
   'ArrowLeft',
   'ArrowRight',
@@ -19,21 +38,28 @@ const ADJUST_KEYS = [
   'PageUp',
   'PageDown',
 ];
+const CHORD_FIELDS = ['lineWidth', 'chromaticChords', 'edgeFrequency'];
+const CHORD_HINT_ID = 'chordSettingsHint';
 
-function setProperty(element, key, value) {
-  if (element[key] !== value) element[key] = value;
+function fieldHidden(key, doc) {
+  const mode = PARAMETERS[key].spawnMode;
+  return Boolean(mode && mode !== doc.parameters.spawnMode);
 }
-
-function setAttribute(element, key, value) {
-  if (element.getAttribute(key) !== value) element.setAttribute(key, value);
+function fieldDisabled(key, doc) {
+  return CHORD_FIELDS.includes(key) && doc.parameters.chordAlpha === 0;
+}
+function resettable(key, doc) {
+  return !fieldHidden(key, doc) && !fieldDisabled(key, doc);
 }
 
 export class Controls {
-  constructor(container, callbacks, groups = {}) {
+  constructor(container, document, callbacks, groups) {
     this.container = container;
+    this.document = document;
     this.callbacks = callbacks;
     this.listeners = new AbortController();
     this.fields = [];
+    this.groups = new Map();
     this.build(groups);
   }
   on(element, name, handler) {
@@ -42,71 +68,87 @@ export class Controls {
   build(groups) {
     const basic = document.createElement('section');
     basic.className = 'essentials';
-    const sections = new Map();
     this.container.append(basic);
-    for (const section of SECTIONS) {
+    for (const [section, label] of Object.entries(SECTIONS)) {
       const details = document.createElement('details');
       details.className = 'control-group';
-      details.open = groups[section.id] === true;
+      details.open = groups[section] === true;
       const summary = document.createElement('summary');
-      summary.textContent = section.label + ' · Advanced';
+      summary.textContent = label + ' · Advanced';
       const reset = document.createElement('button');
       reset.type = 'button';
-      reset.textContent = 'Reset group';
-      this.on(reset, 'click', () => this.callbacks.resetGroup(section.id));
+      reset.textContent = 'Reset ' + label;
+      const group = { details, reset, keys: [] };
+      this.groups.set(section, group);
+      this.on(reset, 'click', () =>
+        this.callbacks.resetGroup(
+          label,
+          Object.fromEntries(
+            group.keys
+              .filter((key) => resettable(key, this.document))
+              .map((key) => [key, DEFAULTS[key]])
+          )
+        )
+      );
       details.append(summary, reset);
-      this.on(details, 'toggle', () => this.callbacks.group(section.id, details.open));
-      sections.set(section.id, details);
+      this.on(details, 'toggle', () => this.callbacks.group(section, details.open));
       this.container.append(details);
     }
-    const ordered = [
-      ...ESSENTIAL.map((key) => CONTROLS.find((s) => s.key === key)),
-      ...CONTROLS.filter((s) => !ESSENTIAL.includes(s.key)),
-    ];
-    for (const spec of ordered) {
+    for (const [key, title, section, unit = ''] of FIELDS) {
+      const spec = PARAMETERS[key];
+      const id = key + 'Control';
       const row = document.createElement('div');
       row.className = 'control';
       const head = document.createElement('div');
       head.className = 'control__head';
-      const label = document.createElement('label');
-      label.htmlFor = spec.id;
-      label.textContent = spec.label;
+      const label = document.createElement(spec.kind === 'choice' ? 'span' : 'label');
+      label.className = 'control__label';
+      if (spec.kind === 'choice') label.id = key + 'Label';
+      else label.htmlFor = id;
+      label.textContent = title;
       const reset = document.createElement('button');
       reset.type = 'button';
       reset.className = 'control__reset';
       reset.textContent = '↺';
-      reset.setAttribute('aria-label', 'Reset ' + spec.label);
-      this.on(reset, 'click', () => this.callbacks.change(spec.key, DEFAULTS[spec.key], true));
+      reset.setAttribute('aria-label', 'Reset ' + title);
+      reset.title = 'Reset ' + title;
+      const change = (value, finish = true) => this.callbacks.change(key, value, finish, title);
+      const resetValue = () => change(DEFAULTS[key]);
+      this.on(reset, 'click', resetValue);
       head.append(label);
       row.append(head);
       let input, numeric, auto;
-      if (spec.type === 'range') {
+      if (spec.kind === 'number') {
+        head.classList.add('control__head--number');
         numeric = document.createElement('input');
         numeric.type = 'number';
         numeric.className = 'control__value';
-        numeric.setAttribute('aria-label', spec.label + ' value');
-        this.on(numeric, 'change', () => this.numeric(spec, numeric));
+        numeric.setAttribute('aria-label', title + ' value');
+        this.on(numeric, 'change', () => this.numeric(key, numeric, change));
         this.on(numeric, 'keydown', (event) => {
           if (event.key === 'Enter') {
-            this.numeric(spec, numeric);
+            this.numeric(key, numeric, change);
             numeric.blur();
             input.focus();
           }
         });
-        const unit = document.createElement('span');
-        unit.className = 'control__unit';
-        unit.textContent = spec.unit?.trim() ?? '';
-        unit.setAttribute('aria-hidden', 'true');
-        head.append(numeric, unit, reset);
+        const suffix = document.createElement('span');
+        suffix.className = 'control__unit';
+        suffix.textContent = unit.trim();
+        if (unit) {
+          suffix.id = key + 'Unit';
+          numeric.setAttribute('aria-describedby', suffix.id);
+        } else suffix.setAttribute('aria-hidden', 'true');
+        head.append(numeric, suffix, reset);
         input = document.createElement('input');
         input.type = 'range';
-        this.on(input, 'pointerdown', () => this.callbacks.begin(spec.label));
+        this.on(input, 'pointerdown', () => this.callbacks.begin(title));
         this.on(input, 'pointercancel', () => this.callbacks.cancel());
         let keyboard = false;
         this.on(input, 'keydown', (event) => {
           if (ADJUST_KEYS.includes(event.key)) {
             keyboard = true;
-            this.callbacks.begin(spec.label);
+            this.callbacks.begin(title);
           }
         });
         this.on(input, 'keyup', (event) => {
@@ -116,7 +158,7 @@ export class Controls {
           }
         });
         this.on(input, 'input', () =>
-          this.callbacks.change(spec.key, toInternal(spec, input.value, this.document.rangeMode))
+          change(fromDisplay(key, input.value, this.document.rangeMode), false)
         );
         this.on(input, 'change', () => {
           if (!keyboard) this.callbacks.commit();
@@ -125,84 +167,103 @@ export class Controls {
           keyboard = false;
           this.callbacks.commit();
         });
-        this.on(input, 'dblclick', () => this.callbacks.change(spec.key, DEFAULTS[spec.key], true));
-      } else if (spec.type === 'select') {
+        this.on(input, 'dblclick', resetValue);
+      } else if (spec.kind === 'choice') {
         input = document.createElement('div');
         input.className = 'segmented';
         input.setAttribute('role', 'group');
-        input.setAttribute('aria-label', spec.label);
-        for (const option of spec.options) {
+        input.setAttribute('aria-labelledby', label.id);
+        for (const value of spec.options) {
           const button = document.createElement('button');
           button.type = 'button';
-          button.dataset.value = option.value;
-          button.textContent = option.label;
-          this.on(button, 'click', () => this.callbacks.change(spec.key, option.value, true));
+          button.dataset.value = value;
+          button.textContent = value[0].toUpperCase() + value.slice(1);
+          this.on(button, 'click', () => change(value));
           input.append(button);
         }
         head.append(reset);
       } else {
         input = document.createElement('input');
-        input.type = spec.type;
-        if (spec.type === 'checkbox') {
-          this.on(input, 'change', () => this.callbacks.change(spec.key, input.checked, true));
+        input.type = spec.kind === 'boolean' ? 'checkbox' : 'color';
+        if (spec.kind === 'boolean') {
+          this.on(input, 'change', () => change(input.checked));
           head.append(input, reset);
         } else {
-          this.on(input, 'input', () => this.callbacks.change(spec.key, input.value));
+          this.on(input, 'input', () => change(input.value, false));
           this.on(input, 'change', () => this.callbacks.commit());
           auto = document.createElement('button');
           auto.type = 'button';
           auto.textContent = 'Auto';
           auto.dataset.autoColor = '';
-          this.on(auto, 'click', () => this.callbacks.change(spec.key, 'auto', true));
+          this.on(auto, 'click', () => change('auto'));
           head.append(auto, reset);
         }
       }
-      input.id = spec.id;
-      if (spec.type !== 'checkbox') row.append(input);
-      if (spec.key === 'glow') {
+      input.id = id;
+      if (spec.kind !== 'boolean') row.append(input);
+      if (key === 'chordAlpha') {
+        this.chordHint = document.createElement('p');
+        this.chordHint.id = CHORD_HINT_ID;
+        this.chordHint.className = 'note';
+        this.chordHint.hidden = true;
+        this.chordHint.textContent = 'Chord settings are available when Chord opacity is above 0.';
+        row.append(this.chordHint);
+      }
+      if (key === 'glow') {
         const note = document.createElement('p');
         note.className = 'note';
         note.textContent = 'Glow can reduce frame rate.';
         row.append(note);
       }
-      (ESSENTIAL.includes(spec.key) ? basic : sections.get(spec.section)).append(row);
-      this.fields.push({ spec, row, input, numeric, auto });
+      if (section === null) basic.append(row);
+      else {
+        const group = this.groups.get(section);
+        group.details.append(row);
+        group.keys.push(key);
+      }
+      this.fields.push({ key, row, input, numeric, auto, reset, unit });
     }
   }
-  numeric(spec, input) {
+  numeric(key, input, change) {
+    const doc = this.document;
     const value =
       !input.value.trim() || !Number.isFinite(Number(input.value))
-        ? this.document.parameters[spec.key]
-        : toInternal(spec, input.value, this.document.rangeMode);
-    input.value = String(toDisplay(spec, value, this.document.rangeMode));
-    if (value !== this.document.parameters[spec.key]) this.callbacks.change(spec.key, value, true);
+        ? doc.parameters[key]
+        : fromDisplay(key, input.value, doc.rangeMode);
+    input.value = String(displayValue(key, value, doc.rangeMode));
+    if (value !== doc.parameters[key]) change(value);
   }
-  sync(doc) {
-    this.document = doc;
-    for (const { spec, row, input, numeric, auto } of this.fields) {
-      const value = doc.parameters[spec.key];
-      setProperty(
-        row,
-        'hidden',
-        Boolean(spec.spawnMode && spec.spawnMode !== doc.parameters.spawnMode)
-      );
-      const disabled =
-        ['lineWidth', 'chromaticChords', 'edgeFrequency'].includes(spec.key) &&
-        doc.parameters.chordAlpha === 0;
-      if (spec.type === 'range') {
-        const bounds = rangeBounds(spec, doc.rangeMode);
-        for (const field of [input, numeric]) {
-          for (const [key, bound] of Object.entries(bounds)) setProperty(field, key, String(bound));
-          if (document.activeElement !== field || field === input)
-            setProperty(field, 'value', String(toDisplay(spec, value, doc.rangeMode)));
+  sync() {
+    const doc = this.document;
+    for (const { key, row, input, numeric, auto, reset, unit } of this.fields) {
+      const spec = PARAMETERS[key];
+      const value = doc.parameters[key];
+      setProperty(row, 'hidden', fieldHidden(key, doc));
+      const disabled = fieldDisabled(key, doc);
+      setProperty(reset, 'disabled', disabled);
+      if (CHORD_FIELDS.includes(key)) {
+        const hint = disabled ? CHORD_HINT_ID : null;
+        setAttribute(input, 'aria-describedby', hint);
+        setAttribute(reset, 'aria-describedby', hint);
+        if (numeric) {
+          const description = [unit ? key + 'Unit' : null, hint].filter(Boolean).join(' ');
+          setAttribute(numeric, 'aria-describedby', description || null);
         }
-        setAttribute(input, 'aria-valuetext', formatValue(spec, value, doc.rangeMode));
-        setProperty(input, 'disabled', disabled);
-        setProperty(numeric, 'disabled', disabled);
-      } else if (spec.type === 'select') {
-        for (const button of input.children)
-          setAttribute(button, 'aria-pressed', String(button.dataset.value === value));
-      } else if (spec.type === 'checkbox') {
+      }
+      if (spec.kind === 'number') {
+        const bounds = rangeBounds(key, doc.rangeMode);
+        const display = displayValue(key, value, doc.rangeMode);
+        for (const field of [input, numeric]) {
+          for (const [name, bound] of Object.entries(bounds))
+            setProperty(field, name, String(bound));
+          if (document.activeElement !== field || field === input)
+            setProperty(field, 'value', String(display));
+          setProperty(field, 'disabled', disabled);
+        }
+        setAttribute(input, 'aria-valuetext', display + unit);
+      } else if (spec.kind === 'choice') {
+        for (const button of input.children) setPressed(button, button.dataset.value === value);
+      } else if (spec.kind === 'boolean') {
         setProperty(input, 'checked', value);
         setProperty(input, 'disabled', disabled);
       } else {
@@ -211,9 +272,12 @@ export class Controls {
           'value',
           value === 'auto' ? (doc.appearance === 'light' ? '#000000' : '#ffffff') : value
         );
-        setAttribute(auto, 'aria-pressed', String(value === 'auto'));
+        setPressed(auto, value === 'auto');
       }
     }
+    setProperty(this.chordHint, 'hidden', doc.parameters.chordAlpha !== 0);
+    for (const { keys, reset } of this.groups.values())
+      setProperty(reset, 'disabled', !keys.some((key) => resettable(key, doc)));
   }
   destroy() {
     this.listeners.abort();

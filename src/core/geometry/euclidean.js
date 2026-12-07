@@ -36,7 +36,7 @@ function unitCircle(count) {
  * No trigonometry per particle: the particle angle comes from a table, the ring phase is
  * added by angle addition, and the orientation terms are cached on the ring.
  *
- * @param {import('../ring.js').Ring} ring
+ * @param {ReturnType<import('../ring.js').createRing>} ring
  * @param {number} index
  * @param {number} count
  * @param {Vec3} out

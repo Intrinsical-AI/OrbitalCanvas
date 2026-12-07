@@ -1,52 +1,25 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#000000" />
+    <meta id="themeColor" name="theme-color" content="#000000" />
     <meta
       name="description"
       content="Explore orbital compositions, shape their motion and capture reproducible films."
     />
     <title>Orbital Canvas</title>
-    <script>
-      (() => {
-        const system = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-        let appearance = system;
-        try {
-          const hash = new URLSearchParams(location.hash.slice(1));
-          if (location.hash) {
-            if (hash.get('v') === '2' && ['dark', 'light'].includes(hash.get('appearance')))
-              appearance = hash.get('appearance');
-          } else {
-            const stored = JSON.parse(localStorage.getItem('orbital-canvas:document:v2') || 'null');
-            if (stored?.version === 2 && ['dark', 'light'].includes(stored.appearance))
-              appearance = stored.appearance;
-          }
-        } catch {
-          /* Use the system appearance when storage is unavailable. */
-        }
-        document.documentElement.dataset.theme = appearance;
-        document.querySelector('meta[name="theme-color"]').content =
-          appearance === 'light' ? '#ffffff' : '#000000';
-      })();
-    </script>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32'/%3E%3Cellipse cx='16' cy='16' rx='12' ry='5' fill='none' stroke='white'/%3E%3Cellipse cx='16' cy='16' rx='12' ry='5' fill='none' stroke='white' transform='rotate(60 16 16)'/%3E%3C/svg%3E"
     />
   </head>
   <body>
-    <canvas
-      id="canvas"
-      tabindex="0"
-      aria-label="Orbital composition. Arrow keys orbit; plus and minus zoom."
-    ></canvas>
-    <div id="hud" class="hud">
+    <div class="workspace">
       <header id="topBar" class="topbar">
         <div class="mark">
-          <span class="mark__name">Orbital Canvas</span
-          ><span class="mark__meta">A study in motion</span>
+          <h1 class="mark__name">Orbital Canvas</h1>
+          <span class="mark__meta">A study in motion</span>
         </div>
         <div class="topbar__actions">
           <div id="viewToggle" class="segmented" role="group" aria-label="Projection">
@@ -54,8 +27,26 @@
             ><button type="button" data-value="2d" aria-pressed="false">2D</button>
           </div>
           <details id="moreMenu" class="menu">
-            <summary aria-label="More actions">•••</summary>
+            <summary aria-label="More actions" title="More actions">•••</summary>
             <div class="menu__body">
+              <button
+                type="button"
+                class="mobile-action"
+                data-action="undo"
+                aria-keyshortcuts="Control+Z Meta+Z"
+                disabled
+              >
+                Undo
+              </button>
+              <button
+                type="button"
+                class="mobile-action"
+                data-action="redo"
+                aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+                disabled
+              >
+                Redo
+              </button>
               <button type="button" id="shareButton" data-action="share">
                 Share configuration
               </button>
@@ -79,7 +70,110 @@
           </details>
         </div>
       </header>
-      <footer id="bottomBar" class="bottom-bar">
+      <main class="stage">
+        <div class="artwork">
+          <canvas
+            id="canvas"
+            tabindex="0"
+            aria-label="Orbital composition. Arrow keys orbit; plus and minus zoom."
+            aria-describedby="compositionSummary"
+          ></canvas>
+          <p id="compositionSummary" class="sr-only"></p>
+          <div id="messages" class="messages">
+            <p id="budgetNotice" role="status"></p>
+            <p id="storageNotice" role="status"></p>
+            <p id="statusLine" role="status"></p>
+            <input id="shareLink" type="text" aria-label="Configuration link" readonly hidden />
+            <p id="diagnostics" hidden></p>
+          </div>
+        </div>
+        <aside id="panel" class="panel" aria-label="Composition inspector" hidden>
+          <header class="panel__head">
+            <h2>Inspector</h2>
+            <div>
+              <button
+                type="button"
+                data-action="undo"
+                disabled
+                aria-label="Undo"
+                title="Undo (Ctrl/Cmd+Z)"
+                aria-keyshortcuts="Control+Z Meta+Z"
+              >
+                ↶</button
+              ><button
+                type="button"
+                data-action="redo"
+                disabled
+                aria-label="Redo"
+                title="Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)"
+                aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+              >
+                ↷</button
+              ><button type="button" id="expandButton" aria-expanded="false">Expand</button
+              ><button
+                type="button"
+                id="panelClose"
+                aria-label="Close inspector"
+                title="Close inspector (Esc)"
+              >
+                ×
+              </button>
+            </div>
+          </header>
+          <nav class="panel__tabs" aria-label="Inspector pages">
+            <button type="button" id="exploreTab" aria-pressed="true">Presets</button
+            ><button type="button" id="editTab" aria-pressed="false">Edit</button>
+          </nav>
+          <div class="panel__body">
+            <section id="explorePage">
+              <p class="preset-state">Current preset: <strong id="presetName">Default</strong></p>
+              <div id="presetCards" class="preset-grid"></div>
+              <div class="variation">
+                <h2>Create a variation</h2>
+                <label for="strengthSelect">Intensity</label
+                ><select id="strengthSelect">
+                  <option value="0.05">Soft · 5%</option>
+                  <option value="0.15" selected>Medium · 15%</option>
+                  <option value="0.3">Strong · 30%</option></select
+                ><button type="button" id="variationButton" data-action="variation">
+                  Create variation
+                </button>
+                <p class="note">Keep your colour, shape and camera. Explore nearby values.</p>
+              </div>
+            </section>
+            <section id="editPage" hidden>
+              <div id="controlsPanel"></div>
+              <details class="control-group" id="sceneSettings">
+                <summary>Scene &amp; camera</summary>
+                <label class="field">Ring lifecycle<select id="spawnSelect"></select></label>
+                <label class="field">Parameter range<select id="rangeSelect"></select></label>
+                <p class="note">
+                  Safe bounds particle count, including fading rings. Shape, glow and hardware also
+                  affect frame rate.
+                </p>
+                <label id="orbitField" class="switch"
+                  >Auto-orbit camera<input id="autoOrbitInput" type="checkbox"
+                /></label>
+                <button type="button" data-action="recenter">Recenter camera</button>
+              </details>
+              <button
+                type="button"
+                id="resetButton"
+                data-action="reset"
+                class="restore"
+                aria-describedby="resetDocumentHelp"
+              >
+                Reset document
+              </button>
+              <p id="resetDocumentHelp" class="note">
+                Resets parameters, projection, camera and range to defaults, and appearance to the
+                system preference. Keeps preferences and capture choices.
+              </p>
+            </section>
+          </div>
+        </aside>
+      </main>
+      <div id="bottomBar" class="bottom-bar" role="group" aria-label="Editor actions">
         <button type="button" id="playButton" data-action="play" aria-label="Pause animation">
           Pause
         </button>
@@ -102,85 +196,33 @@
           Edit
         </button>
         <div class="desktop-actions">
-          <button type="button" data-action="undo" disabled aria-label="Undo">↶</button
-          ><button type="button" data-action="redo" disabled aria-label="Redo">↷</button
+          <button
+            type="button"
+            data-action="undo"
+            disabled
+            aria-label="Undo"
+            title="Undo (Ctrl/Cmd+Z)"
+            aria-keyshortcuts="Control+Z Meta+Z"
+          >
+            ↶</button
+          ><button
+            type="button"
+            data-action="redo"
+            disabled
+            aria-label="Redo"
+            title="Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)"
+            aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+          >
+            ↷</button
           ><button type="button" data-action="variation">Variation</button
           ><button type="button" data-action="share">Share</button>
         </div>
-        <button type="button" id="captureButton" class="button--primary">Capture</button>
-      </footer>
-      <div class="messages" aria-live="polite">
-        <p id="budgetNotice" hidden></p>
-        <p id="statusLine" role="status"></p>
+        <button type="button" id="captureButton" data-action="capture" class="button--primary">
+          Capture
+        </button>
       </div>
     </div>
     <button type="button" id="showUiButton" data-action="show" hidden>Show controls · Esc</button>
-    <aside id="panel" class="panel" aria-label="Composition inspector" hidden>
-      <header class="panel__head">
-        <h1>Inspector</h1>
-        <div>
-          <button type="button" data-action="undo" disabled aria-label="Undo">↶</button
-          ><button type="button" data-action="redo" disabled aria-label="Redo">↷</button
-          ><button type="button" id="expandButton" aria-expanded="false">Expand</button
-          ><button type="button" id="panelClose" aria-label="Close inspector">×</button>
-        </div>
-      </header>
-      <nav class="panel__tabs" aria-label="Inspector pages">
-        <button type="button" id="exploreTab" aria-pressed="true">Explore</button
-        ><button type="button" id="editTab" aria-pressed="false">Edit</button>
-      </nav>
-      <div class="panel__body">
-        <section id="explorePage">
-          <p class="eyebrow">Starting points</p>
-          <div id="presetCards" class="preset-grid"></div>
-          <div class="preset-state">
-            <strong id="presetName">Default</strong
-            ><button type="button" id="reapplyButton">Reapply</button>
-          </div>
-          <div class="variation">
-            <h2>Create a variation</h2>
-            <label for="strengthSelect">Intensity</label
-            ><select id="strengthSelect">
-              <option value="0.05">Soft · 5%</option>
-              <option value="0.15" selected>Medium · 15%</option>
-              <option value="0.3">Strong · 30%</option></select
-            ><button type="button" id="variationButton" data-action="variation">
-              Create variation
-            </button>
-            <p class="note">Keep your colour, shape and camera. Explore nearby values.</p>
-          </div>
-        </section>
-        <section id="editPage" hidden>
-          <div id="controlsPanel"></div>
-          <details class="control-group" id="sceneSettings">
-            <summary>Scene &amp; camera</summary>
-            <label class="field"
-              >Ring lifecycle<select id="spawnSelect">
-                <option value="generative">Generative</option>
-                <option value="static">Static</option>
-              </select></label
-            >
-            <label class="field"
-              >Parameter range<select id="rangeSelect">
-                <option value="safe">Safe</option>
-                <option value="experimental">Experimental</option>
-              </select></label
-            >
-            <p class="note">
-              Safe bounds particle count, including fading rings. Shape, glow and hardware also
-              affect frame rate.
-            </p>
-            <label id="orbitField" class="switch"
-              >Auto-orbit camera<input id="autoOrbitInput" type="checkbox"
-            /></label>
-            <button type="button" data-action="recenter">Recenter camera</button>
-          </details>
-          <button type="button" id="resetButton" data-action="reset" class="restore">
-            Restore defaults
-          </button>
-        </section>
-      </div>
-    </aside>
 
     <dialog id="captureDialog" aria-labelledby="captureTitle" class="dialog dialog--capture">
       <header>
@@ -188,7 +230,14 @@
           <p class="eyebrow">Take it with you</p>
           <h2 id="captureTitle">Capture</h2>
         </div>
-        <button type="button" id="captureClose" aria-label="Close capture">×</button>
+        <button
+          type="button"
+          id="captureClose"
+          aria-label="Close capture"
+          title="Close capture (Esc)"
+        >
+          ×
+        </button>
       </header>
       <div class="capture-layout">
         <div class="capture-preview">
@@ -203,38 +252,10 @@
             </select></label
           >
           <div id="videoSettings" hidden>
-            <label class="field"
-              >Format<select id="videoFormatInput">
-                <option value="share">MP4 · H.264 for sharing</option>
-                <option value="auto">Automatic · other codecs allowed</option>
-              </select></label
-            >
-            <label class="field"
-              >Resolution<select id="resolutionInput">
-                <option value="screen">Screen</option>
-                <option value="landscape">1920 × 1080 · landscape</option>
-                <option value="square">1080 × 1080 · square</option>
-                <option value="feed">1080 × 1350 · 4:5 feed</option>
-                <option value="portrait">1080 × 1920 · Reels, Stories, Status</option>
-              </select></label
-            >
-            <label class="field"
-              >Duration (s)<input
-                id="durationInput"
-                type="number"
-                min="1"
-                max="120"
-                step="1"
-                value="6"
-            /></label>
-            <label class="field"
-              >FPS<select id="fpsInput">
-                <option>24</option>
-                <option selected>30</option>
-                <option>60</option>
-                <option>120</option>
-              </select></label
-            >
+            <label class="field">Format<select id="videoFormatInput"></select></label>
+            <label class="field">Resolution<select id="resolutionInput"></select></label>
+            <label class="field">Duration (s)<input id="durationInput" type="number" /></label>
+            <label class="field">FPS<select id="fpsInput"></select></label>
           </div>
           <p id="captureSummary" class="note"></p>
           <p id="captureError" role="alert"></p>
@@ -245,9 +266,10 @@
             aria-label="Export progress"
             hidden
           ></progress>
-          <p id="recordingIndicator" role="status"></p>
+          <p id="exportStatus" role="status"></p>
           <button type="button" id="exportButton" class="button--primary">Save PNG</button>
           <button type="button" id="cancelExportButton" hidden>Cancel export</button>
+          <p id="captureShareStatus" role="status"></p>
           <button type="button" data-action="share">Share configuration</button>
         </div>
       </div>
@@ -256,13 +278,15 @@
     <dialog id="shortcuts" aria-labelledby="helpTitle" class="dialog">
       <header>
         <h2 id="helpTitle">Help &amp; shortcuts</h2>
-        <button type="button" id="shortcutsClose" aria-label="Close help">×</button>
+        <button type="button" id="shortcutsClose" aria-label="Close help" title="Close help (Esc)">
+          ×
+        </button>
       </header>
       <p>Drag to orbit. Pinch or scroll to zoom. Camera gestures apply in 3D.</p>
       <dl class="shortcuts">
-        <dt>Play / pause · canvas focused</dt>
+        <dt>Play / pause · outside interactive controls</dt>
         <dd>Space</dd>
-        <dt>Edit / presets</dt>
+        <dt>Open / close Edit</dt>
         <dd>P</dd>
         <dt>Projection</dt>
         <dd>2 / 3</dd>
@@ -270,11 +294,13 @@
         <dd>F / H</dd>
         <dt>Variation / save PNG</dt>
         <dd>R / S</dd>
-        <dt>Recenter camera</dt>
+        <dt>Recenter camera · 3D</dt>
         <dd>0 / double click</dd>
-        <dt>Undo / redo</dt>
-        <dd>Ctrl or ⌘ + Z / Shift + Z</dd>
-        <dt>Orbit / zoom · canvas focused</dt>
+        <dt>Undo</dt>
+        <dd>Ctrl/Cmd+Z</dd>
+        <dt>Redo</dt>
+        <dd>Ctrl/Cmd+Shift+Z or Ctrl+Y</dd>
+        <dt>Orbit / zoom · canvas focused · 3D</dt>
         <dd>Arrows / + / −</dd>
         <dt>Close / cancel / show UI</dt>
         <dd>Esc</dd>
@@ -285,7 +311,6 @@
       <label class="switch"
         >Performance readout<input type="checkbox" id="diagnosticsEnabled"
       /></label>
-      <p id="diagnostics" class="note" hidden></p>
       <footer class="about">
         <span id="versionLabel"></span
         ><a href="https://github.com/MrCabss69/OrbitalCanvas" target="_blank" rel="noopener"

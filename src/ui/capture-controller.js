@@ -1,151 +1,173 @@
-import { CaptureScene, captureSize, captureLimit, validateCapture } from './capture.js';
-import { storePreferences } from './permalink.js';
-import { Recorder, download, timestamp } from './recorder.js';
+import {
+  FORMATS,
+  RESOLUTIONS,
+  FPS_OPTIONS,
+  MAX_DURATION,
+  captureSize,
+  captureLimit,
+  validateCaptureSpec,
+} from '../capture/spec.js';
+import { Artwork } from '../view/artwork.js';
+import { currentDpr } from '../view/viewport.js';
+import { runVideoExport } from '../capture/run.js';
+import { download } from './download.js';
 
-/** Capture owns its dialog, previews and export lifetime; the editor owns the artwork. */
+const FORMAT_LABELS = {
+  share: 'MP4 · H.264 for sharing',
+  auto: 'Automatic · other codecs allowed',
+};
+const SIZE_LABELS = {
+  landscape: 'landscape',
+  square: 'square',
+  feed: '4:5 feed',
+  portrait: 'Reels, Stories, Status',
+};
+
+function fillOptions(select, values, label) {
+  select.replaceChildren(...values.map((value) => new Option(label(value), String(value))));
+}
+function copyCanvas(source) {
+  const canvas = document.createElement('canvas');
+  canvas.width = source.width;
+  canvas.height = source.height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) throw new Error('Could not create the PNG canvas.');
+  ctx.drawImage(source, 0, 0);
+  return canvas;
+}
+
+/** Owns only the capture session and its dialog, never the live artwork or its clock. */
 export class CaptureController {
-  constructor(app) {
-    this.app = app;
-    this.el = app.el;
-    this.exporting = false;
-    this.recorder = null;
-  }
-  snapshot() {
-    this.app.flushDraw?.();
-    const { frame, dpr } = this.app.viewport;
-    const canvas = this.app.doc.createElement('canvas');
-    canvas.width = Math.max(1, Math.floor(frame.width * dpr));
-    canvas.height = Math.max(1, Math.floor(frame.height * dpr));
-    const context = canvas.getContext('2d', { alpha: false });
-    if (!context) throw new Error('Could not create the PNG canvas.');
-    context.drawImage(
-      this.el.canvas,
-      Math.floor(frame.x * dpr),
-      Math.floor(frame.y * dpr),
-      canvas.width,
-      canvas.height,
-      0,
-      0,
-      canvas.width,
-      canvas.height
+  constructor(el, on, preferences, callbacks) {
+    this.el = el;
+    this.preferences = preferences;
+    this.callbacks = callbacks;
+    this.session = null;
+    this.job = null;
+    this.destroyed = false;
+    fillOptions(el.videoFormatInput, FORMATS, (value) => FORMAT_LABELS[value]);
+    fillOptions(el.resolutionInput, Object.keys(RESOLUTIONS), (value) =>
+      value === 'screen' ? 'Screen' : RESOLUTIONS[value].join(' × ') + ' · ' + SIZE_LABELS[value]
     );
-    return canvas;
+    fillOptions(el.fpsInput, FPS_OPTIONS, String);
+    el.durationInput.min = '1';
+    el.durationInput.max = String(MAX_DURATION);
+    el.durationInput.step = '1';
+    this.bind(on);
+  }
+  get exporting() {
+    return this.job !== null;
   }
   savePng(canvas) {
+    const session = this.session;
+    const report = (message, failed = false) => {
+      if (this.destroyed) return;
+      if (session && this.session === session && this.el.captureDialog.open) {
+        this.el.captureError.textContent = failed ? message : '';
+        this.el.exportStatus.textContent = failed ? '' : message;
+      } else this.callbacks.status(message, { transient: !failed });
+    };
     try {
-      (canvas ?? this.snapshot()).toBlob((blob) => {
-        if (this.app.destroyed) return;
-        if (blob) {
-          download(blob, 'orbital-canvas-' + timestamp() + '.png');
-          this.app.status('PNG saved');
-        } else this.app.status('PNG could not be created. Try again.');
+      canvas.toBlob((blob) => {
+        if (this.destroyed) return;
+        try {
+          if (!blob) throw new Error('PNG could not be created. Try again.');
+          download(blob, 'png');
+          report('PNG saved');
+        } catch (error) {
+          report(error.message, true);
+        }
       }, 'image/png');
     } catch (error) {
-      this.app.status(error.message);
+      report(error.message, true);
     }
   }
-  open() {
-    if (this.el.captureDialog.open) return;
-    this.app.cameraInteraction.finish();
-    this.app.commit();
-    this.wasRunning = this.app.running;
-    this.app.stop();
-    this.resumeOnClose = true;
+  open(document, canvas, wasRunning) {
+    const e = this.el;
+    if (e.captureDialog.open) return;
+    this.session = { document, png: copyCanvas(canvas), wasRunning };
     try {
-      this.pngFrame = this.snapshot();
-      this.previewScene = null;
-      this.document = this.app.editor.liveDocument();
-      const saved = this.app.preferences.capture;
-      this.el.resolutionInput.value = saved.resolution;
-      this.el.videoFormatInput.value = saved.format;
-      this.el.durationInput.value = String(saved.duration);
-      this.el.fpsInput.value = String(saved.fps);
-      this.el.captureError.textContent = '';
-      this.el.recordingIndicator.textContent = '';
-      this.el.captureDialog.showModal();
+      const saved = this.preferences.capture;
+      e.resolutionInput.value = saved.resolution;
+      e.videoFormatInput.value = saved.format;
+      e.durationInput.value = String(saved.duration);
+      e.fpsInput.value = String(saved.fps);
+      e.captureError.textContent = e.exportStatus.textContent = '';
+      e.captureDialog.showModal();
       this.prepare();
     } catch (error) {
-      this.resumeOnClose = false;
       this.release();
-      if (this.el.captureDialog.open) this.el.captureDialog.close();
-      this.app.status(error.message);
-      if (this.wasRunning) this.app.start();
+      if (e.captureDialog.open) e.captureDialog.close();
+      throw error;
     }
   }
-  canvas(size) {
-    const canvas = this.app.doc.createElement('canvas');
-    canvas.width = size.width;
-    canvas.height = size.height;
-    return canvas;
-  }
   options() {
+    const e = this.el;
     return {
-      format: this.el.videoFormatInput.value,
-      resolution: this.el.resolutionInput.value,
-      duration: Number(this.el.durationInput.value),
-      fps: Number(this.el.fpsInput.value),
+      format: e.videoFormatInput.value,
+      resolution: e.resolutionInput.value,
+      duration: Number(e.durationInput.value),
+      fps: Number(e.fpsInput.value),
     };
   }
   renderPreview(size, video) {
     const canvas = this.el.capturePreview;
     canvas.style.aspectRatio = size.width + ' / ' + size.height;
     const rect = canvas.getBoundingClientRect();
-    const dpr = this.app.viewport.dpr;
+    const dpr = currentDpr();
     const scale = Math.min(1, (rect.width * dpr) / size.width, (rect.height * dpr) / size.height);
     const width = Math.max(1, Math.floor(size.width * scale));
     const height = Math.max(1, Math.floor(size.height * scale));
-    const resized = canvas.width !== width || canvas.height !== height;
+    const kind = video ? 'video' : 'png';
+    if (canvas.width === width && canvas.height === height && this.previewKind === kind) return;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('Could not create the capture preview.');
-    if (video) {
-      if (this.previewKind !== 'video' || resized)
-        this.previewScene = new CaptureScene(this.document, canvas);
-    } else {
-      this.previewScene = null;
-      if (this.previewKind !== 'png' || resized)
-        context.drawImage(this.pngFrame, 0, 0, width, height);
-    }
-    this.previewKind = video ? 'video' : 'png';
+    if (video)
+      new Artwork(structuredClone(this.session.document), context, { width, height, dpr: 1 }).paint(
+        0,
+        true
+      );
+    else context.drawImage(this.session.png, 0, 0, width, height);
+    this.previewKind = kind;
   }
   prepare() {
-    const text = (element, value) => {
-      if (element.textContent !== value) element.textContent = value;
-    };
-    const video = this.el.captureType.value === 'video';
-    this.el.videoSettings.hidden = !video;
-    text(this.el.exportButton, video ? 'Export video' : 'Save PNG');
-    text(this.el.captureError, '');
+    const e = this.el;
+    const video = e.captureType.value === 'video';
+    e.videoSettings.hidden = !video;
+    e.exportButton.textContent = video ? 'Export video' : 'Save PNG';
+    e.captureError.textContent = '';
     this.spec = null;
-    let size = this.pngFrame;
+    let size = this.session.png;
     if (video) {
       const options = this.options();
-      size = captureSize(options.resolution, this.pngFrame);
+      size = captureSize(options.resolution, size);
       const limit = captureLimit(size, options.fps);
-      this.el.durationInput.max = String(limit);
+      e.durationInput.max = String(limit);
       try {
-        this.spec = validateCapture(options, this.pngFrame);
+        this.spec = validateCaptureSpec({ ...options, ...size });
       } catch (error) {
-        text(this.el.captureError, error.message);
+        e.captureError.textContent = error.message;
       }
-      text(
-        this.el.captureSummary,
-        size.width + ' × ' + size.height + ' · up to ' + limit + ' s at ' + options.fps + ' FPS'
-      );
-      text(this.el.capturePreviewNote, 'Reproducible restart · complete ring set · frame zero');
-      if (this.spec && JSON.stringify(this.app.preferences.capture) !== JSON.stringify(options)) {
-        this.app.preferences.capture = options;
-        storePreferences(this.app.preferences);
+      e.captureSummary.textContent = `${size.width} × ${size.height} · up to ${limit} s at ${options.fps} FPS`;
+      e.capturePreviewNote.textContent = 'Reproducible restart · complete ring set · frame zero';
+      if (
+        this.spec &&
+        Object.keys(options).some((key) => options[key] !== this.preferences.capture[key])
+      ) {
+        this.preferences.capture = options;
+        this.callbacks.savePreferences();
       }
     } else {
-      text(this.el.captureSummary, size.width + ' × ' + size.height + ' · native PNG');
-      text(this.el.capturePreviewNote, 'Exact current frame · includes accumulated trails');
+      e.captureSummary.textContent = `${size.width} × ${size.height} · native PNG`;
+      e.capturePreviewNote.textContent = 'Exact current frame · includes accumulated trails';
     }
-    this.el.exportButton.disabled = video && !this.spec;
+    e.exportButton.disabled = video && !this.spec;
     this.renderPreview(size, video);
   }
   refresh() {
+    if (!this.session || this.exporting || !this.el.captureDialog.open) return;
     try {
       this.prepare();
     } catch (error) {
@@ -156,98 +178,103 @@ export class CaptureController {
     }
   }
   async export() {
-    if (this.exporting) return;
-    if (this.el.captureType.value === 'png') {
-      this.savePng(this.pngFrame);
+    if (this.job || !this.session) return;
+    const e = this.el;
+    if (e.captureType.value === 'png') {
+      this.savePng(this.session.png);
       return;
     }
-    try {
-      this.prepare();
-    } catch (error) {
-      this.releasePreview();
-      this.el.captureError.textContent = error.message;
-      return;
-    }
+    this.refresh();
     if (!this.spec) return;
-    this.exporting = true;
-    this.el.captureProgress.hidden = false;
-    this.el.captureProgress.value = 0;
-    this.el.cancelExportButton.hidden = false;
-    const locked = [...this.el.captureDialog.querySelectorAll('button,input,select')].filter(
-      (element) => element !== this.el.cancelExportButton
+    this.callbacks.beforeVideoExport();
+    const job = new AbortController();
+    this.job = job;
+    e.captureProgress.hidden = false;
+    e.captureProgress.value = 0;
+    e.cancelExportButton.hidden = false;
+    e.exportStatus.textContent = 'Preparing video';
+    const locked = [...e.captureDialog.querySelectorAll('button,input,select')].filter(
+      (element) => element !== e.cancelExportButton
     );
     const disabled = locked.map((element) => element.disabled);
-    locked.forEach((element) => (element.disabled = true));
+    locked.forEach((element) => {
+      element.disabled = true;
+    });
+    e.cancelExportButton.focus();
     try {
-      this.recorder = new Recorder(this.canvas(this.spec), (state) => {
-        if (this.app.destroyed) return;
-        this.el.captureProgress.value = state.progress;
-        if (state.recording)
-          this.el.recordingIndicator.textContent =
-            Math.round(state.progress * 100) +
-            '% · ' +
-            (state.fallback
-              ? 'Real-time capture; frames may vary'
-              : state.phase === 'finalizing'
-                ? 'Finalizing video'
-                : state.progress === 0
-                  ? 'Preparing video'
-                  : 'Encoding video');
-      });
-      const result = await this.recorder.record({ spec: this.spec, document: this.document });
-      if (!this.app.destroyed) this.el.recordingIndicator.textContent = 'Saved ' + result.filename;
+      const result = await runVideoExport(
+        { spec: this.spec, document: this.session.document },
+        job.signal,
+        (state) => {
+          if (this.destroyed || job.signal.aborted) return;
+          if (state.type === 'progress') {
+            e.captureProgress.value = state.progress;
+            e.exportStatus.textContent = Math.round(state.progress * 100) + '% · Encoding video';
+          } else if (state.phase === 'finalizing') {
+            e.captureProgress.value = 1;
+            e.exportStatus.textContent = '100% · Finalizing video';
+          } else
+            e.exportStatus.textContent =
+              state.phase === 'encoding' ? 'Encoding video' : 'Preparing video';
+        }
+      );
+      if (!this.destroyed && !job.signal.aborted)
+        e.exportStatus.textContent =
+          'Saved ' +
+          download(new Blob([result.buffer], { type: result.mimeType }), result.extension);
     } catch (error) {
-      if (!this.app.destroyed)
-        this.el.captureError.textContent =
+      if (!this.destroyed) {
+        e.captureError.textContent =
           error.name === 'AbortError' ? 'Export cancelled.' : error.message;
+        e.exportStatus.textContent = '';
+      }
     } finally {
-      this.exporting = false;
-      this.recorder = null;
-      if (!this.app.destroyed) {
-        locked.forEach((element, index) => (element.disabled = disabled[index]));
-        this.el.cancelExportButton.hidden = true;
-        this.el.captureProgress.hidden = true;
+      this.job = null;
+      if (!this.destroyed) {
+        locked.forEach((element, i) => {
+          element.disabled = disabled[i];
+        });
+        e.cancelExportButton.hidden = true;
+        e.captureProgress.hidden = true;
+        e.exportButton.focus();
       }
     }
   }
   cancel() {
-    this.recorder?.cancel();
+    this.job?.abort();
   }
   releasePreview() {
-    this.previewScene = null;
+    const canvas = this.el.capturePreview;
     this.previewKind = null;
-    this.el.capturePreview.width = 1;
-    this.el.capturePreview.height = 1;
-    this.el.capturePreview.style.aspectRatio = '';
+    canvas.width = canvas.height = 1;
+    canvas.style.aspectRatio = '';
   }
   release() {
-    this.pngFrame = null;
-    this.releasePreview();
-    this.document = null;
+    this.session = null;
     this.spec = null;
-    this.app.hideShareLink();
+    this.releasePreview();
   }
-  bind() {
-    const on = (...args) => this.app.on(...args);
+  finishSession() {
+    const session = this.session;
+    if (!session) return;
+    this.release();
+    if (!this.destroyed) this.callbacks.close(session.wasRunning);
+  }
+  close() {
+    if (this.exporting) return;
+    this.el.captureDialog.close();
+    this.finishSession();
+  }
+  bind(on) {
     const e = this.el;
-    on(e.captureButton, 'click', () => this.open());
-    on(e.captureClose, 'click', () => {
-      if (!this.exporting) e.captureDialog.close();
-    });
+    on(e.captureClose, 'click', () => this.close());
     on(e.captureDialog, 'cancel', (event) => {
-      if (this.exporting) {
-        event.preventDefault();
-        this.cancel();
-      }
+      event.preventDefault();
+      if (this.exporting) this.cancel();
+      else this.close();
     });
     on(e.captureDialog, 'close', () => {
-      const resume = this.resumeOnClose;
-      this.resumeOnClose = false;
-      this.release();
-      if (!this.app.destroyed && resume) {
-        if (this.wasRunning) this.app.start();
-        e.captureButton.focus();
-      }
+      if (!e.captureDialog.open) this.finishSession();
     });
     on(e.exportButton, 'click', () => this.export());
     on(e.cancelExportButton, 'click', () => this.cancel());
@@ -258,21 +285,17 @@ export class CaptureController {
       e.durationInput,
       e.fpsInput,
     ])
-      on(input, 'change', () => this.refresh());
-    on(this.app.doc, 'visibilitychange', () => {
-      if (this.app.doc.hidden && this.recorder?.fallback)
-        this.recorder.cancel(
-          new Error('Real-time capture needs a visible tab. Keep this tab open and try again.')
-        );
-    });
-    if (this.app.doc.defaultView)
-      on(this.app.doc.defaultView, 'resize', () => {
-        if (e.captureDialog.open && this.pngFrame && !this.exporting) this.refresh();
+      on(input, 'change', () => {
+        if (this.exporting || !this.session) return;
+        e.exportStatus.textContent = '';
+        this.refresh();
       });
+    on(window, 'resize', () => this.refresh());
   }
   destroy() {
-    this.resumeOnClose = false;
+    this.destroyed = true;
     this.cancel();
     this.release();
+    if (this.el.captureDialog.open) this.el.captureDialog.close();
   }
 }

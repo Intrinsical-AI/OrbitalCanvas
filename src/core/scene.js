@@ -1,149 +1,125 @@
-import { DEFAULTS } from './config.js';
 import { orbitPoint } from './geometry/euclidean.js';
-import { evictOldest, initialRings, layoutRing, radialLevels, spawnRings } from './spawner.js';
-import { orientRing, stepRing } from './ring.js';
+import { advanceRing, createRing, leaveRing, orientRing, TIME_EPSILON } from './ring.js';
 
-/** Hard particle limit in Safe mode; rendering cost still depends on style and hardware. */
 export const PARTICLE_BUDGET = 4000;
 
-/**
- * The simulation. Pure: no DOM, no canvas, no `performance.now()`.
- *
- * The scene is always three-dimensional. The 3D and 2D views are two projections of this
- * single state (see `view/projectors.js`), which is why switching views cannot restart the
- * animation or let the two representations drift apart.
- *
- * Time enters only as `dt` through `step()`, and is integrated into each ring's `phase`.
- * Because speed scales a rate rather than absolute time, changing it never teleports a
- * particle.
- */
+/** One three-dimensional simulation. The validated parameters are shared with its artwork. */
 export class Scene {
-  /**
-   * @param {object} [overrides] Partial config, merged over `DEFAULTS`.
-   */
-  constructor(overrides = {}) {
-    this.config = { ...DEFAULTS, ...overrides };
+  constructor(parameters, rangeMode) {
+    this.parameters = parameters;
+    this.rangeMode = rangeMode;
     this.restart();
   }
-
-  /** @returns {import('./ring.js').Ring[]} */
-  get rings() {
-    return this.state.rings;
-  }
-
-  /** @returns {number} */
   get particleCount() {
-    return this.state.rings.length * this.config.numPoints;
+    return this.rings.length * this.parameters.numPoints;
   }
-
-  /**
-   * Discard all rings and rebuild from the current config. Resets simulated time.
-   */
+  #radialLevels() {
+    const { innerRatio, ringSpacing } = this.parameters;
+    return Math.floor((1 - innerRatio + 1e-10) / ringSpacing) + 1;
+  }
+  #layout(ring, index) {
+    const { spawnMode, ringCount, innerRatio, ringSpacing } = this.parameters;
+    if (spawnMode === 'static') {
+      ring.radius = ringCount <= 1 ? 1 : 1 - (index * (1 - innerRatio)) / (ringCount - 1);
+    } else {
+      ring.radialSlot %= this.#radialLevels();
+      ring.radius = 1 - ring.radialSlot * ringSpacing;
+    }
+  }
   restart(population = 'full') {
+    const { spawnMode, ringCount, maxRings, planeAngle, circleInterval } = this.parameters;
+    const isStatic = spawnMode === 'static';
+    const count = isStatic ? ringCount : population === 'intro' ? 1 : maxRings;
     this.time = 0;
-
-    const rings = initialRings(this.config, population);
-    this.state = {
-      rings,
-      seq: rings.length ? rings[rings.length - 1].seq : 0,
-      nextRadialSlot: rings.length % radialLevels(this.config),
-      sinceSpawn: 0,
-    };
+    this.seq = count - 1;
+    this.nextRadialSlot = count % this.#radialLevels();
+    this.nextSpawnAt = isStatic ? Infinity : circleInterval;
+    this.rings = Array.from({ length: count }, (_, seq) => {
+      const ring = createRing(seq, planeAngle, 0, false);
+      if (!isStatic) ring.radialSlot = seq % this.#radialLevels();
+      this.#layout(ring, seq);
+      return ring;
+    });
+    this.#enforceBudget();
   }
-
-  /**
-   * Update geometry in place. Only a spawn-mode or static ring-count change rebuilds rings.
-   *
-   * @param {ReadonlyArray<readonly [string, unknown]>} changes
-   * @returns {boolean} True if a rebuild was performed.
-   */
-  setMany(changes) {
-    const changed = new Set();
-    for (const [key, value] of new Map(changes)) {
-      if (this.config[key] === value) continue;
-      this.config[key] = value;
-      changed.add(key);
+  #enforceBudget() {
+    if (this.rangeMode !== 'safe') return;
+    const capacity = Math.floor(PARTICLE_BUDGET / this.parameters.numPoints);
+    if (this.rings.length > capacity) this.rings.splice(0, this.rings.length - capacity);
+  }
+  #evictOldest() {
+    let remaining = this.parameters.maxRings;
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const ring = this.rings[i];
+      if (ring.lifecycle !== 'leaving' && remaining-- <= 0) leaveRing(ring, this.time);
     }
-    if (!changed.size) return false;
-
-    const rebuild =
-      changed.has('spawnMode') || (changed.has('ringCount') && this.config.spawnMode === 'static');
-
-    if (rebuild) this.restart();
-    else {
-      const planesChanged = changed.has('planeAngle');
-      const radiiChanged =
-        changed.has('innerRatio') ||
-        (changed.has('ringSpacing') && this.config.spawnMode === 'generative');
-      if (planesChanged || radiiChanged) {
-        this.rings.forEach((ring, index) => {
-          if (planesChanged) orientRing(ring, this.config.planeAngle);
-          if (radiiChanged) layoutRing(ring, this.config, index);
-        });
-      }
-      if (this.config.spawnMode === 'generative') {
-        if (radiiChanged) this.state.nextRadialSlot %= radialLevels(this.config);
-        if (changed.has('maxRings')) evictOldest(this.rings, this.config.maxRings);
-      }
+  }
+  /** The document has already applied these fields. Rebuild only structural changes. */
+  update(keys, rangeMode) {
+    this.rangeMode = rangeMode;
+    const { spawnMode, planeAngle, circleInterval } = this.parameters;
+    const generative = spawnMode === 'generative';
+    if (keys.has('spawnMode') || (!generative && keys.has('ringCount'))) {
+      this.restart();
+      return;
     }
-    return rebuild;
+    const planes = keys.has('planeAngle');
+    const radii = keys.has('innerRatio') || (generative && keys.has('ringSpacing'));
+    if (planes || radii) {
+      this.rings.forEach((ring, i) => {
+        if (planes) orientRing(ring, planeAngle);
+        if (radii) this.#layout(ring, i);
+      });
+      if (generative && radii) this.nextRadialSlot %= this.#radialLevels();
+    }
+    if (generative) {
+      if (keys.has('circleInterval')) this.nextSpawnAt = this.time + circleInterval;
+      if (keys.has('maxRings')) this.#evictOldest();
+    }
+    this.#enforceBudget();
   }
-
-  enforceBudget() {
-    const capacity = Math.floor(PARTICLE_BUDGET / this.config.numPoints);
-    if (this.rings.length > capacity) this.state.rings.splice(0, this.rings.length - capacity);
-  }
-
-  /**
-   * Advance the simulation.
-   *
-   * @param {number} dt Seconds, normalized by the caller for all animated state.
-   */
-  step(dt) {
-    if (!Number.isFinite(dt) || dt <= 0) return;
-    this.time += dt;
-
-    const { speed, fadeDuration } = this.config;
-    const rings = this.rings;
+  #advanceTo(time) {
+    const dt = time - this.time;
+    if (dt <= 0) return;
     let surviving = 0;
-    for (const ring of rings) {
-      if (stepRing(ring, dt, speed, fadeDuration)) rings[surviving++] = ring;
+    for (const ring of this.rings) {
+      if (advanceRing(ring, dt, time, this.parameters.speed)) this.rings[surviving++] = ring;
     }
-    rings.length = surviving;
-
-    if (this.config.spawnMode === 'generative') spawnRings(this.state, dt, this.config);
+    this.rings.length = surviving;
+    this.time = time;
   }
-
-  /**
-   * Visit every particle using one transient position. Copy it if retaining positions.
-   *
-   * Iteration order is ring creation order, which the renderer relies on for chord
-   * indexing.
-   *
-   * @param {(position: import('./geometry/euclidean.js').Vec3, ring: import('./ring.js').Ring,
-   *   index: number, count: number) => void} callback
-   */
+  #spawn() {
+    const ring = createRing(++this.seq, this.parameters.planeAngle, this.time, true);
+    ring.radialSlot = this.nextRadialSlot;
+    this.#layout(ring, 0);
+    this.nextRadialSlot = (ring.radialSlot + 1) % this.#radialLevels();
+    this.rings.push(ring);
+    this.#evictOldest();
+    this.#enforceBudget();
+    this.nextSpawnAt += this.parameters.circleInterval;
+  }
+  /** All callers advance at most 0.1 s; the minimum spawn interval is 0.2 s.
+   * At most one spawn is due per step. Integrate exactly to the event before evicting. */
+  advance(dt) {
+    if (!Number.isFinite(dt) || dt < 0 || dt > 0.1)
+      throw new RangeError('Simulation delta must be between 0 and 0.1 seconds.');
+    if (dt === 0) return;
+    const target = this.time + dt;
+    if (this.nextSpawnAt <= target + TIME_EPSILON) {
+      this.#advanceTo(Math.min(target, Math.max(this.time, this.nextSpawnAt)));
+      this.#spawn();
+    }
+    this.#advanceTo(target);
+  }
+  /** Visit particles in creation order, reusing a single transient position. */
   forEachParticle(callback) {
-    const count = this.config.numPoints;
+    const count = this.parameters.numPoints;
     const position = { x: 0, y: 0, z: 0 };
-    for (const ring of this.state.rings) {
+    for (const ring of this.rings) {
       for (let i = 0; i < count; i++) {
         orbitPoint(ring, i, count, position);
-        callback(position, ring, i, count);
+        callback(position, ring);
       }
     }
-  }
-}
-
-/** Advance the whole requested interval with bounded simulation steps and Safe limits. */
-export function stepScene(scene, dt, rangeMode) {
-  const elapsed = Number.isFinite(dt) && dt > 0 ? dt : 0;
-  if (elapsed > 120) throw new RangeError('Simulation interval cannot exceed 120 seconds.');
-  const count = Math.ceil(elapsed * 10);
-  const step = count ? elapsed / count : 0;
-  if (rangeMode === 'safe') scene.enforceBudget();
-  for (let index = 0; index < count; index++) {
-    scene.step(step);
-    if (rangeMode === 'safe') scene.enforceBudget();
   }
 }
