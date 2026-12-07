@@ -10,41 +10,37 @@ const PHI = (1 + Math.sqrt(5)) / 2;
 /**
  * The twelve vertices of a regular icosahedron, normalised to the unit sphere.
  *
- * @type {ReadonlyArray<readonly [number, number, number]>}
+ * @type {Array<[number, number, number]>}
  */
-export const ICOSAHEDRON_VERTICES = Object.freeze(
-  [
-    [-1, PHI, 0],
-    [1, PHI, 0],
-    [-1, -PHI, 0],
-    [1, -PHI, 0],
-    [0, -1, PHI],
-    [0, 1, PHI],
-    [0, -1, -PHI],
-    [0, 1, -PHI],
-    [PHI, 0, -1],
-    [PHI, 0, 1],
-    [-PHI, 0, -1],
-    [-PHI, 0, 1],
-  ].map(([x, y, z]) => {
-    const len = Math.hypot(x, y, z);
-    return Object.freeze([x / len, y / len, z / len]);
-  })
-);
+const ICOSAHEDRON_VERTICES = [
+  [-1, PHI, 0],
+  [1, PHI, 0],
+  [-1, -PHI, 0],
+  [1, -PHI, 0],
+  [0, -1, PHI],
+  [0, 1, PHI],
+  [0, -1, -PHI],
+  [0, 1, -PHI],
+  [PHI, 0, -1],
+  [PHI, 0, 1],
+  [-PHI, 0, -1],
+  [-PHI, 0, 1],
+].map(([x, y, z]) => {
+  const len = Math.hypot(x, y, z);
+  return [x / len, y / len, z / len];
+});
 
 /**
  * @typedef {object} ShapeContext
- * @property {number} sx Screen x.
- * @property {number} sy Screen y.
- * @property {number} radius Particle radius in screen pixels, perspective already applied.
+ * @property {number} sx Logical x.
+ * @property {number} sy Logical y.
+ * @property {number} radius Particle radius in logical units, perspective already applied.
  * @property {number} time Simulated seconds, for shapes that animate.
+ * @property {number} pixelScale CSS pixels per logical unit, for level of detail.
  *
- * @typedef {object} Shape
- * @property {string} id
- * @property {string} label
- * @property {(ctx: CanvasRenderingContext2D, s: ShapeContext) => void} trace Append the
- *   particle's subpaths to the current path. The renderer owns `beginPath` and `fill`, so
- *   particles sharing an opacity are filled in one call.
+ * @typedef {(ctx: CanvasRenderingContext2D, s: ShapeContext) => void} Shape
+ * A shape appends particle subpaths. The renderer owns `beginPath` and `fill`, so
+ * particles sharing an opacity are filled in one call.
  */
 
 /** Below this cluster radius (CSS pixels) the twelve sub-discs are indistinguishable. */
@@ -62,13 +58,9 @@ function traceDisc(ctx, x, y, radius) {
 }
 
 /** @type {Shape} */
-export const disc = {
-  id: 'disc',
-  label: 'Disc',
-  trace(ctx, { sx, sy, radius }) {
-    traceDisc(ctx, sx, sy, radius);
-  },
-};
+function disc(ctx, { sx, sy, radius }) {
+  traceDisc(ctx, sx, sy, radius);
+}
 
 /**
  * Tumbled vertices `[x, y, z]` × 12. The tumble depends only on time, so every particle in
@@ -101,33 +93,24 @@ function tumble(time) {
  *
  * @type {Shape}
  */
-export const icosahedron = {
-  id: 'icosahedron',
-  label: 'Icosahedron',
-  trace(ctx, { sx, sy, radius, time }) {
-    const clusterRadius = radius * 1.8;
-    if (clusterRadius < CLUSTER_LOD_RADIUS) {
-      traceDisc(ctx, sx, sy, clusterRadius);
-      return;
-    }
+function icosahedron(ctx, { sx, sy, radius, time, pixelScale }) {
+  const clusterRadius = radius * 1.8;
+  if (clusterRadius * pixelScale < CLUSTER_LOD_RADIUS) {
+    traceDisc(ctx, sx, sy, clusterRadius);
+    return;
+  }
 
-    tumble(time);
-    for (let k = 0; k < tumbled.length; k += 3) {
-      // 0.7 + 0.28 * z stays within [0.42, 0.98] on the unit sphere.
-      traceDisc(
-        ctx,
-        sx + tumbled[k] * clusterRadius,
-        sy + tumbled[k + 1] * clusterRadius,
-        radius * (0.7 + 0.28 * tumbled[k + 2])
-      );
-    }
-  },
-};
-/** @type {Record<string, Shape>} */
-const REGISTRY = {
-  [disc.id]: disc,
-  [icosahedron.id]: icosahedron,
-};
+  tumble(time);
+  for (let k = 0; k < tumbled.length; k += 3) {
+    // 0.7 + 0.28 * z stays within [0.42, 0.98] on the unit sphere.
+    traceDisc(
+      ctx,
+      sx + tumbled[k] * clusterRadius,
+      sy + tumbled[k + 1] * clusterRadius,
+      radius * (0.7 + 0.28 * tumbled[k + 2])
+    );
+  }
+}
 
 /**
  * @param {string} id
@@ -135,11 +118,7 @@ const REGISTRY = {
  * @throws {Error} If `id` is not registered.
  */
 export function getShape(id) {
-  const shape = REGISTRY[id];
-  if (!shape) {
-    throw new Error(
-      `Unknown particle shape "${id}". Available: ${Object.keys(REGISTRY).join(', ')}`
-    );
-  }
-  return shape;
+  if (id === 'disc') return disc;
+  if (id === 'icosahedron') return icosahedron;
+  throw new Error(`Unknown particle shape "${id}".`);
 }

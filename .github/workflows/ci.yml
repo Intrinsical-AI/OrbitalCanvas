@@ -8,16 +8,16 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request supersedes its running browser matrix. Pushes to
+# main are never cancelled, so every merged commit keeps a complete validation record.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        browser: [chromium, firefox, webkit]
-    env:
-      ORBITAL_BROWSER: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -29,16 +29,54 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run format:check
-      - run: npm test
+      - run: npm test -- --maxWorkers=1 --no-file-parallelism
       - run: npm run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: production-build
+          path: dist/
+          retention-days: 3
+
+  browser:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    env:
+      ORBITAL_ARTIFACTS: /tmp/orbital-browser-${{ matrix.browser }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: production-build
+          path: dist/
       - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ffmpeg
       - run: npx playwright install --with-deps ${{ matrix.browser }}
-      - run: npm run smoke
+      - run: timeout --kill-after=10s 480s npm run smoke:dist -- --project=${{ matrix.browser }}
+      - run: ORBITAL_ARTIFACTS=/tmp/orbital-visuals timeout --kill-after=10s 300s npm run visuals:dist
+        if: matrix.browser == 'chromium'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.browser == 'chromium' && success()
+        with:
+          name: visual-previews
+          path: |
+            /tmp/orbital-visuals/**/*.png
+          retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: browser-${{ matrix.browser }}
-          path: /tmp/orbital-browser-*
+          path: ${{ env.ORBITAL_ARTIFACTS }}
           if-no-files-found: ignore
           retention-days: 3
           compression-level: 0

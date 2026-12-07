@@ -1,45 +1,36 @@
-import { CAMERA_DEFAULTS } from '../core/config.js';
+import { wrapYaw } from '../model/document.js';
 
 const FOCAL_LENGTH = 1400 / 380;
-/** Dimensionless orbit camera; the authored zoom is independent of the surface. */
+export const orbitPatch = (pose, dx, dy) => ({
+  yaw: pose.yaw + dx * 0.005,
+  pitch: pose.pitch + dy * 0.005,
+});
+export const zoomPatch = (pose, factor) => ({ zoom: pose.zoom / factor });
+
+/** The camera shares the document's live pose; only projection caches are local. */
 export class Camera {
-  constructor(options = {}) {
-    const pose = { ...CAMERA_DEFAULTS, ...options };
-    this.yaw = pose.yaw;
-    this.pitch = pose.pitch;
-    this.zoom = pose.zoom;
+  constructor(pose) {
+    this.pose = pose;
     this.focalLength = FOCAL_LENGTH;
     this.cache = { yaw: NaN, pitch: NaN };
   }
   get distance() {
-    return FOCAL_LENGTH / this.zoom;
+    return FOCAL_LENGTH / this.pose.zoom;
   }
-  pose(autoOrbit) {
-    return { yaw: this.yaw, pitch: this.pitch, zoom: this.zoom, autoOrbit };
-  }
-  update(dt, orbiting) {
-    if (orbiting) this.yaw = (this.yaw + dt * 0.12) % (2 * Math.PI);
-  }
-  orbitBy(dx, dy) {
-    this.yaw += dx * 0.005;
-    this.pitch = Math.min(
-      (89 * Math.PI) / 180,
-      Math.max((-89 * Math.PI) / 180, this.pitch + dy * 0.005)
-    );
-  }
-  zoomBy(factor) {
-    this.zoom = Math.min(3, Math.max(0.25, this.zoom / factor));
+  advance(dt, orbiting) {
+    if (orbiting) this.pose.yaw = wrapYaw(this.pose.yaw + dt * 0.12);
   }
   toCameraSpace(p, out) {
+    const { yaw, pitch } = this.pose;
     const c = this.cache;
-    if (c.yaw !== this.yaw || c.pitch !== this.pitch) {
+    if (c.yaw !== yaw || c.pitch !== pitch) {
       Object.assign(c, {
-        yaw: this.yaw,
-        pitch: this.pitch,
-        yc: Math.cos(this.yaw),
-        ys: Math.sin(this.yaw),
-        pc: Math.cos(this.pitch),
-        ps: Math.sin(this.pitch),
+        yaw,
+        pitch,
+        yc: Math.cos(yaw),
+        ys: Math.sin(yaw),
+        pc: Math.cos(pitch),
+        ps: Math.sin(pitch),
       });
     }
     const x = p.x * c.yc + p.y * c.ys;
