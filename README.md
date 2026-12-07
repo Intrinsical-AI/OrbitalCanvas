@@ -26,13 +26,16 @@ unit and browser checks before changing that dependency. A deployed `dist/` need
 ## Edit a composition
 
 - **Presets** provides four complete starting points. Applying one preserves camera,
-  projection and appearance. **Reapply** restores the last chosen preset; **Variation**
-  changes active numeric parameters while preserving colour, shape and camera.
+  projection and appearance. Select the same card again to restart its composition;
+  **Variation** changes active numeric parameters while preserving colour, shape and camera.
 - **Edit** offers six essential controls and collapsible Form, Motion and Style sections.
   Type numeric values, double-click sliders to reset, or use control/group reset buttons.
-  Particle colour **Auto** follows the appearance.
+  A group reset affects only applicable, enabled advanced controls in that group, never
+  the essential controls. Particle colour **Auto** follows the appearance. Chord settings
+  other than opacity are disabled while Chord opacity is zero.
 - **Generative** opens with a full population and replaces the oldest rings with a fade.
-  **Restart introduction** starts from one ring. **Static** uses an exact ring count.
+  **Restart introduction** starts from one ring. **Static** uses an exact ring count;
+  **Restart composition** rebuilds that fixed population.
 - Density, plane tilt, inner hole and spacing update existing rings while preserving phase
   and time. Changing lifecycle or static ring count rebuilds the scene.
 - **Safe** caps particles, including fading rings, at 4,000. **Experimental** widens ranges
@@ -40,10 +43,13 @@ unit and browser checks before changing that dependency. A deployed `dist/` need
   rings immediately. Glow and particle style also affect rendering cost.
 - **Undo / Redo** retain 50 committed edits. Each slider drag, camera gesture or group of
   wheel events is one edit. Automatic orbit, simulation time, trails and preferences are
-  outside history. Restoring defaults preserves preferences and capture choices.
+  outside history: undo and cancellation restore authored values, not the runtime population,
+  phase or trail pixels already affected by live previews. **Reset document** restores parameters,
+  projection, camera, range and system-aware appearance; preferences and capture choices remain.
 
 The inspector sits beside the artwork on desktop and becomes an expandable bottom sheet on
 smaller screens. **Hide UI** fills the canvas; Show controls or Escape restores the editor.
+On narrow screens, Undo and Redo are also available under More without opening the inspector.
 Reduced motion opens a complete, paused scene. In that mode, fresh documents disable auto-orbit;
 saved and shared documents preserve the explicit choice for when Play is pressed.
 
@@ -59,31 +65,74 @@ saved and shared documents preserve the explicit choice for when Play is pressed
 | ?                       | Help and preferences                             |
 | F / H                   | Full screen / hide or show UI                    |
 | R / S                   | Variation / save current PNG                     |
-| 0 / double-click canvas | Recenter camera                                  |
+| 0 / double-click canvas | Recenter camera in 3D                            |
 | Ctrl/Cmd+Z              | Undo                                             |
 | Ctrl/Cmd+Shift+Z        | Redo                                             |
+| Ctrl+Y                  | Redo                                             |
 | Escape                  | Cancel export, close dialog/panel, or restore UI |
 | Drag / swipe canvas     | Orbit in 3D                                      |
 | Wheel / pinch canvas    | Zoom in 3D                                       |
 | Arrows / + / −          | Orbit / zoom with the canvas focused in 3D       |
 
 Form controls retain typing and native undo. Open dialogs contain focus and suppress
-unrelated shortcuts. Help allows disabling character shortcuts and enabling FPS diagnostics.
-Touch targets are at least 44px.
+unrelated shortcuts. Help allows disabling character shortcuts and enabling a performance
+readout beside the artwork (FPS and particle count while playing, particle count while paused).
+Performance sampling excludes time spent in a background tab. Primary editor controls retain
+44px hit areas. Budget warnings change only when crossing the limit.
 
 ## Save and share
 
 Edits save locally when committed. A valid version-2 link takes precedence over local storage,
-then system-aware defaults. Invalid links open defaults with a message. The first edit clears
-the shared hash. Leaving or hiding the page commits a pending gesture; storage failure is
-announced.
+then system-aware defaults. Invalid links open defaults with a message. A confirmed edit
+clears the shared hash; no-op and cancelled gestures leave it intact. Leaving or hiding the
+page commits a pending gesture; storage failure is announced.
 
 **Share configuration** includes scene parameters, projection, range, appearance and the
 current camera pose/motion. It opens the native share sheet, copies to clipboard, or offers a
-selectable link. Opening a link restarts the simulation; PNG preserves the exact visual frame.
+selectable link. Feedback and the link appear in the editor or the current Capture dialog.
+A pending share cannot open a stale fallback or steal focus from a new edit or export.
+Opening a link restarts the simulation; PNG preserves the exact visual frame.
 
 Documents use `orbital-canvas:document:v2`; preferences use
 `orbital-canvas:preferences:v2`. Earlier formats have no reader or migration.
+
+### Version-2 configuration links
+
+The URL fragment is a case-sensitive configuration interface; `v=2` is required. For example:
+
+```text
+#v=2&view=2d&range=experimental&numPoints=180&planeAngle=45&innerRatio=30&ringSpacing=8&orbit=0
+```
+
+All other keys are optional and omitted fields use document defaults. Numeric scene parameters
+are finite numbers in display units, clamped and rounded to the step grid for the chosen range.
+Camera values are continuous: angles use degrees, yaw wraps, pitch is bounded to ±89°, and zoom
+to 0.25–3. The canonical parameter domains, defaults and steps are defined by
+[`PARAMETERS`](src/model/parameters.js).
+
+| Keys                                 | Display units or values                           |
+| ------------------------------------ | ------------------------------------------------- |
+| `view`                               | `2d`, `3d`                                        |
+| `range`                              | `safe`, `experimental`                            |
+| `appearance`                         | `dark`, `light`                                   |
+| `spawn`                              | `generative`, `static`                            |
+| `numPoints`, `maxRings`, `ringCount` | Integer counts                                    |
+| `planeAngle`, `yaw`, `pitch`         | Degrees                                           |
+| `innerRatio`, `ringSpacing`          | Percentages (e.g. `8` means 8%)                   |
+| `speed`                              | Radians per second                                |
+| `size`, `lineWidth`                  | Logical artwork units                             |
+| `chordAlpha`                         | Opacity fraction                                  |
+| `circleInterval`, `trailHalfLife`    | Seconds                                           |
+| `edgeFrequency`                      | Milliseconds                                      |
+| `zoom`                               | Dimensionless camera scale                        |
+| `color`                              | `auto` or URL-encoded `#RRGGBB`, e.g. `%23ffffff` |
+| `shape`                              | `disc`, `icosahedron`                             |
+| `chromaticChords`, `glow`, `orbit`   | `0`, `1`                                          |
+
+`fadeDuration` is fixed and is not a link key. Unknown or duplicate keys and malformed values
+reject the entire link, naming the invalid field (e.g. `Unknown link parameter "numpoints".`).
+An invalid link opens system-aware defaults without overwriting a saved document. Canonical links
+generated by Share configuration retain the same version and format.
 
 ## Capture
 
@@ -126,9 +175,9 @@ and FPS before export. Codec levels and bitrate account for resolution and FPS.
 
 WebCodecs exports run in a temporary worker with OffscreenCanvas, rendering exactly
 `duration × fps` frames. Frame zero has time zero; later frames advance by `1/fps`.
-If worker encoding is unavailable before export starts, Automatic can use MediaRecorder in
-real time. Its frame count can vary under load; hiding the tab cancels that capture.
-Errors after encoding starts are reported without changing strategies.
+Video uses this one worker-based strategy. If no encoder can handle the requested capture,
+the dialog reports the reason; PNG remains available. Errors do not switch to another
+recording strategy.
 
 Cancel or Escape terminates a worker immediately, including during probes and finalization.
 Late messages cannot download files. Success, failure and cancellation release resources
@@ -139,14 +188,17 @@ error. Cleanup failures are logged separately. It covers the app's `BufferTarget
 
 ## Development and verification
 
-`src/core/` owns configuration, ring geometry, spawning and budgets. `src/view/` owns camera,
-projection, viewport and rendering. `src/ui/` owns editor transactions, controls, persistence
-and capture. `src/main.js` creates the app and disposes it during hot reload.
+`src/model/` owns the canonical document, parameter domains, presets and authored transactions.
+`src/core/` owns geometry, population, timing and budgets. `src/view/` owns the independent
+artwork engine, camera, projection and renderer. `src/capture/` owns video policy, the worker
+and encoding. `src/ui/` owns DOM controls, layout, scheduling and persistence. The editor and
+capture share the same artwork engine, not their clocks or canvas resources.
 
 The renderer fits a 720-unit logical space to the artwork rectangle. Camera zoom and geometry
 are dimensionless. Ring orientation is `seq × planeAngle` modulo a full turn; radial slots
-cycle separately. Simulation advances through `dt`, with cached trigonometry and time-based
-trail half-life; ring spawning and fades do not depend on step size.
+cycle separately. Simulation advances through bounded `dt`, with cached trigonometry and time-based trail
+half-life. Spawns are resolved at their scheduled instants; interval edits schedule a new
+deadline. Outgoing rings fade from their actual opacity, including rings still appearing.
 
 ```bash
 npm run lint
@@ -155,27 +207,34 @@ npm test
 npm run build
 ```
 
-Unit tests run serially with one worker. They cover simulation, geometry, controls, history,
-persistence, limits and capture failures, including the installed Mediabunny cleanup patch.
+Unit tests run serially with one worker. They cover simulation, geometry, authored history,
+camera interaction, feedback, persistence, limits and capture failures, including the installed
+Mediabunny cleanup patch. DOM controls and user interactions are exercised by browser tests.
 Pre-commit runs lint, formatting and tests.
 
-Browser checks require the pinned Playwright browsers, `ffprobe`, `ffmpeg` and a build:
+Browser checks require the pinned Playwright browsers and `ffprobe`. `npm run smoke -- --project=chromium`
+and `npm run visuals` build the current source automatically. To build once and test the same
+artifact across browsers:
 
 ```bash
 npx playwright install chromium firefox webkit
-npm run smoke
-npm run smoke:firefox
-npm run smoke:webkit
-npm run visuals
+npm run build
+npm run smoke:dist -- --project=chromium
+npm run smoke:dist -- --project=firefox
+npm run smoke:dist -- --project=webkit
+npm run visuals:dist
 ```
 
-CI builds once and runs Chromium, Firefox and WebKit against that artifact. Browser checks
-cover editing, focus, layouts, sharing, PNG, detached video, cancellation and recovery. Cases
-requiring unavailable native APIs report explicit skips. Evidence is saved to the printed
-temporary directory. Physical mobile devices still need separate acceptance.
+The `:dist` scripts serve only the already-built production artifact under a subpath. CI builds once and
+runs Chromium, Firefox and WebKit against that artifact, without rebuilding it. Browser checks cover editing, focus,
+layouts, sharing, exact PNG pixels, video metadata/frame counts, cancellation and recovery.
+Unavailable native encoding is reported explicitly; Chromium must produce a real Automatic
+export at 30 FPS. Physical mobile devices still need separate acceptance.
 
-`npm run visuals` regenerates preset previews and desktop/mobile screenshots. Review generated
-assets before committing. Browser runs are separate from the lightweight local checks above.
+Browser receipts and visual previews are written to `/tmp/orbital-browser-*` (or the directory
+selected by `ORBITAL_ARTIFACTS`, which must be outside the repository). `npm run visuals` generates the four preset previews and
+desktop/mobile screenshots there; it never overwrites `resources/`. Browser runs are separate
+from the lightweight local checks above.
 
 ## License
 
