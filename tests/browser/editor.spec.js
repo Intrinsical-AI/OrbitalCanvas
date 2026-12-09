@@ -18,6 +18,8 @@ import { readFileSync } from 'node:fs';
 const inventory = JSON.parse(
   readFileSync(new URL('../fixtures/compositions.json', import.meta.url))
 );
+const authoredParameters = (parameters) =>
+  Object.fromEntries(Object.entries(parameters).filter(([key]) => key !== 'fadeDuration'));
 
 test('no-op and cancelled gestures preserve the link; effective commits persist once', async ({
   page,
@@ -161,10 +163,10 @@ test('presets keep the inventory, restore lifecycle and reapply without artifici
   await page.screenshot({ path: testInfo.outputPath('presets-light.png') });
   await expect(page.locator('#restartButton')).toHaveText('Restart introduction');
   let doc = await storedDocument(page);
-  const authoredDefaults = Object.fromEntries(
-    Object.entries(inventory.defaults).filter(([key]) => key !== 'fadeDuration')
-  );
-  expect(doc.parameters).toEqual({ ...authoredDefaults, ...inventory.presets[1].values });
+  expect(doc.parameters).toEqual({
+    ...authoredParameters(inventory.defaults),
+    ...inventory.presets[1].values,
+  });
   expect(doc).toMatchObject({
     view: '2d',
     appearance: 'light',
@@ -407,6 +409,7 @@ test('reset document restores the full document without resetting preferences', 
   await expect(page.locator('#sizeControl')).toHaveValue('3');
   const expected = {
     ...inventory.document,
+    parameters: authoredParameters(inventory.document.parameters),
     camera: { ...inventory.document.camera, autoOrbit: false },
   };
   expect(await storedDocument(page)).toEqual(expected);
