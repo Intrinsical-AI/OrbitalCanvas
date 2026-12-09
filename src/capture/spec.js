@@ -1,5 +1,3 @@
-import { clamp } from '../model/parameters.js';
-
 export const FORMATS = ['share', 'auto'];
 export const RESOLUTIONS = {
   screen: null,
@@ -9,7 +7,7 @@ export const RESOLUTIONS = {
   portrait: [1080, 1920],
 };
 export const FPS_OPTIONS = [24, 30, 60, 120];
-export const MAX_DURATION = 120;
+const RECOMMENDED_DURATION = 120;
 const CAPTURE_DEFAULTS = Object.freeze({
   format: 'share',
   resolution: 'screen',
@@ -41,8 +39,15 @@ export function captureSize(resolution, screen) {
   };
 }
 
-export function captureLimit(size, fps) {
-  return Math.min(MAX_DURATION, Math.floor(PIXEL_FRAME_BUDGET / (size.width * size.height * fps)));
+export function recommendedDuration(size, fps) {
+  return Math.min(
+    RECOMMENDED_DURATION,
+    Math.floor(PIXEL_FRAME_BUDGET / (size.width * size.height * fps))
+  );
+}
+
+function validDuration(duration, fps) {
+  return Number.isSafeInteger(duration) && duration > 0 && Number.isSafeInteger(duration * fps);
 }
 
 /** The worker receives resolved, immutable dimensions, not a UI resolution choice. */
@@ -54,23 +59,21 @@ export function validateCaptureSpec({ width, height, fps, duration, format }) {
     throw new Error('Capture requires even dimensions up to 1920 pixels / Full HD.');
   if (!FORMATS.includes(format)) throw new Error('Choose a video format.');
   if (!FPS_OPTIONS.includes(fps)) throw new Error('Choose 24, 30, 60 or 120 FPS.');
-  const limit = captureLimit({ width, height }, fps);
-  if (!Number.isInteger(duration) || duration < 1 || duration > limit)
-    throw new Error('Use 1–' + limit + ' seconds, or reduce FPS or resolution.');
+  if (!validDuration(duration, fps))
+    throw new Error('Use a positive whole number of seconds with an exact frame count.');
   if (format === 'share' && fps > 60)
     throw new Error('MP4 for sharing supports up to 60 FPS. Use Automatic for 120 FPS.');
   return { width, height, fps, duration, format };
 }
 
 export function capturePreferences(saved) {
+  const fps = FPS_OPTIONS.includes(saved?.fps) ? saved.fps : CAPTURE_DEFAULTS.fps;
   return {
     format: FORMATS.includes(saved?.format) ? saved.format : CAPTURE_DEFAULTS.format,
     resolution: Object.hasOwn(RESOLUTIONS, saved?.resolution)
       ? saved.resolution
       : CAPTURE_DEFAULTS.resolution,
-    duration: Number.isInteger(saved?.duration)
-      ? clamp(saved.duration, 1, MAX_DURATION)
-      : CAPTURE_DEFAULTS.duration,
-    fps: FPS_OPTIONS.includes(saved?.fps) ? saved.fps : CAPTURE_DEFAULTS.fps,
+    duration: validDuration(saved?.duration, fps) ? saved.duration : CAPTURE_DEFAULTS.duration,
+    fps,
   };
 }

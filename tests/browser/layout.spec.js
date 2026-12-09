@@ -148,7 +148,20 @@ test('performance readout and composition summary remain useful outside Help wit
   await openEditor(page);
   await expect(page.getByRole('heading', { level: 1, name: /orbital canvas/i })).toBeVisible();
   await expect(page.getByRole('group', { name: 'Editor actions' })).toBeVisible();
-  await expect(page.locator('#canvas')).toHaveAttribute('aria-describedby', 'compositionSummary');
+  const canvas = page.getByLabel('Orbital composition', { exact: true });
+  await expect(canvas).toHaveAccessibleDescription(/3D.*yaw.*pitch.*zoom.*Arrow keys/i);
+  await expect(page.getByRole('application', { name: 'Orbital composition' })).toBeVisible();
+  const camera = page.locator('#cameraSummary');
+  const initialCamera = await camera.textContent();
+  await canvas.press('ArrowRight');
+  await expect(camera).not.toHaveText(initialCamera);
+  await canvas.press('Control+z');
+  await expect(camera).toHaveText(initialCamera);
+  await page.getByRole('button', { name: '2D', exact: true }).click();
+  await expect(page.getByRole('img', { name: 'Orbital composition' })).toBeVisible();
+  await expect(canvas).toHaveAccessibleDescription(/2D/);
+  await expect(canvas).not.toHaveAccessibleDescription(/Arrow keys/);
+  await page.getByRole('button', { name: '3D', exact: true }).click();
   const summary = page.locator('#compositionSummary');
   await expect(summary).toHaveText(
     'Custom · 3D · Generative · 3-ring budget · 12 particles per ring · Paused'
@@ -177,12 +190,106 @@ test('performance readout and composition summary remain useful outside Help wit
   await expect(diagnostics).toBeVisible();
 });
 
+test('tab selection, focus and exterior buttons describe the same inspector page', async ({
+  page,
+}) => {
+  await openEditor(page);
+  const opener = page
+    .getByRole('group', { name: 'Editor actions' })
+    .getByRole('button', { name: 'Presets' });
+  await opener.click();
+  const presets = page.getByRole('tab', { name: 'Presets' });
+  const edit = page.getByRole('tab', { name: 'Edit' });
+  await expect(presets).toBeFocused();
+  await expect(opener).toHaveAttribute('aria-controls', 'explorePage');
+  await presets.press('ArrowRight');
+  await expect(edit).toBeFocused();
+  await expect(edit).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tabpanel', { name: 'Edit' })).toBeVisible();
+  await expect(opener).toHaveAttribute('aria-expanded', 'false');
+  await edit.press('Home');
+  await expect(presets).toBeFocused();
+  await presets.press('ArrowLeft');
+  await expect(edit).toBeFocused();
+  await edit.press('ArrowRight');
+  await presets.press('End');
+  await expect(edit).toBeFocused();
+  await edit.press('Tab');
+  await expect(page.getByRole('tabpanel', { name: 'Edit' }).locator(':focus')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(opener).toBeFocused();
+  await opener.click();
+  await edit.click();
+  const editOpener = page
+    .getByRole('group', { name: 'Editor actions' })
+    .getByRole('button', { name: 'Edit' });
+  await editOpener.click();
+  await expect(page.getByRole('complementary', { name: 'Composition inspector' })).toBeHidden();
+  await expect(editOpener).toBeFocused();
+});
+
+test('inspector restores each page scroll position and preserves access to history controls', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openEditor(page);
+  await editPanel(page);
+  const inspector = page.getByRole('complementary', { name: 'Composition inspector' });
+  const edit = page.getByRole('tab', { name: 'Edit' });
+  const presets = page.getByRole('tab', { name: 'Presets' });
+  const body = page.locator('#panelBody');
+  await numeric(page, 'Particle size', 4);
+  const undo = inspector.getByRole('button', { name: 'Undo', exact: true });
+  const redo = inspector.getByRole('button', { name: 'Redo', exact: true });
+  await undo.focus();
+  await undo.press('Enter');
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeFocused();
+  await redo.press('Enter');
+  await expect(redo).toBeDisabled();
+  await expect(undo).toBeFocused();
+  const scroll = await body.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(scroll).toBeGreaterThan(0);
+  await edit.press('ArrowLeft');
+  await expect(body).toHaveJSProperty('scrollTop', 0);
+  await presets.press('ArrowRight');
+  await expect(body).toHaveJSProperty('scrollTop', scroll);
+  await edit.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await expect(inspector).toBeVisible();
+  await edit.press('Escape');
+  await expect(inspector).toBeHidden();
+  await editPanel(page);
+  await expect(body).toHaveJSProperty('scrollTop', scroll);
+});
+
 test('dialogs contain focus; typing and native activation retain their meaning', async ({
   page,
 }) => {
   await openEditor(page);
   await more(page, 'shortcutsButton');
   await expect(page.locator('#shortcuts')).toBeVisible();
+  const first = page.getByRole('button', { name: 'Close help' });
+  const last = page.getByRole('link', { name: 'Licenses' });
+  await first.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(last).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(first).toBeFocused();
+  await page.evaluate(() => {
+    document.addEventListener(
+      'keydown',
+      (event) => {
+        window.helpTabPrevented = event.defaultPrevented;
+      },
+      { once: true }
+    );
+  });
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('checkbox', { name: 'Character shortcuts' })).toBeFocused();
+  expect(await page.evaluate(() => window.helpTabPrevented)).toBe(false);
   for (let i = 0; i < 10; i++) {
     await page.keyboard.press('Tab');
     expect(

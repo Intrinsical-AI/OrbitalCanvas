@@ -29,6 +29,7 @@ pnpm-debug.log*
 .env
 .env.*
 !.env.example
+.aws/
 
 # Local recordings exported from the app
 *.mp4

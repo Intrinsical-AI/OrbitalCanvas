@@ -167,7 +167,7 @@ test('PNG is the exact original canvas, and closing Capture releases its preview
   await expect(page.locator('#playButton')).toHaveText('Play');
 });
 
-test('capture previews remain display-sized, preferences persist separately, and work limits are explicit', async ({
+test('capture previews remain display-sized, preferences persist separately, and workload recommendations do not block export', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 640, height: 560 });
@@ -192,14 +192,11 @@ test('capture previews remain display-sized, preferences persist separately, and
   expect(preview.h).toBeLessThan(1920);
   expect(preview.h).toBeLessThanOrEqual(Math.ceil(preview.rect) + 1);
   await chooseCapture(page, { resolutionInput: 'landscape', fpsInput: 120, durationInput: 16 });
-  const invalid = await page.evaluate(() => ({
-    error: document.getElementById('captureError').textContent,
-    duration: document.getElementById('durationInput').value,
-    disabled: document.getElementById('exportButton').disabled,
-  }));
-  expect(invalid.error).toContain('1–15 seconds');
-  expect(invalid.duration).toBe('16');
-  expect(invalid.disabled).toBe(true);
+  await expect(page.locator('#captureError')).toHaveText('');
+  await expect(page.locator('#captureSummary')).toContainText('recommended up to 15 s');
+  await expect(page.locator('#captureSummary')).toContainText('longer export may take time');
+  await expect(page.locator('#durationInput')).toHaveValue('16');
+  await expect(exportButton(page)).toBeEnabled();
   await chooseCapture(page, { durationInput: 15 });
   const saved = await page.evaluate(() => ({
     disabled: document.getElementById('exportButton').disabled,
@@ -325,6 +322,10 @@ test('Capture owns share feedback and a started export invalidates any pending f
     await share.click();
     await expect.poll(() => page.evaluate(() => typeof window.testRejectShare)).toBe('function');
     await exportButton(page).click();
+    await expect(cancel).toBeFocused();
+    await cancel.press('Tab');
+    await expect(cancel).toBeFocused();
+    await cancel.press('Shift+Tab');
     await expect(cancel).toBeFocused();
     if (cancelBeforeRejection) {
       await page.keyboard.press('Escape');

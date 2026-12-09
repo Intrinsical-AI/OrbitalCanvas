@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from '../src/ui/app.js';
+import { handleKeydown } from '../src/ui/keyboard.js';
+import { CaptureController } from '../src/ui/capture-controller.js';
 import { Scene } from '../src/core/scene.js';
 import { defaultDocument } from '../src/model/document.js';
 
@@ -13,6 +15,7 @@ function setup() {
       shortcuts: { open: false },
     },
     destroyed: false,
+    sharing: { invalidate: vi.fn(), clear: vi.fn() },
     statusTimer: null,
     doc: { hidden: false },
     preferences: { diagnostics: false },
@@ -103,11 +106,101 @@ it('updates the budget announcement only on threshold transitions, not each spaw
   expect(messages).toEqual([warning, '', warning]);
 });
 
+it('describes the committed 3D camera without narrating animation frames', () => {
+  const app = setup();
+  const doc = defaultDocument();
+  app.editor = { document: doc };
+  app.el.cameraSummary = { textContent: '', hidden: false };
+  vi.stubGlobal('location', { hash: '' });
+  Object.assign(doc.camera, { yaw: Math.PI / 2, pitch: 0, zoom: 1.25, autoOrbit: true });
+  app.describeCamera();
+  const summary = app.el.cameraSummary;
+  const initial = summary.textContent;
+  expect(initial).toContain('Auto-orbit on. Last camera setting. Yaw 90°, pitch 0°, zoom 1.25×');
+  expect(initial).toContain('Arrow keys');
+  doc.camera.yaw = Math.PI;
+  app.advance(1 / 60, 1 / 60);
+  expect(summary.textContent).toBe(initial);
+  app.changed([{ group: 'camera', key: 'yaw' }]);
+  expect(summary.textContent).toContain('Yaw 180°');
+  doc.view = '2d';
+  app.changed([{ group: null, key: 'view' }]);
+  expect(summary.hidden).toBe(true);
+  doc.view = '3d';
+  doc.camera.autoOrbit = false;
+  app.changed([{ group: null, key: 'view' }]);
+  expect(summary.hidden).toBe(false);
+  expect(summary.textContent).toContain('Auto-orbit off');
+});
+
+it('leaves Escape to the current composition or a control that consumed it', () => {
+  const app = setup();
+  app.panels = { state: 'edit', close: vi.fn() };
+  app.capture = { exporting: false };
+  app.el.captureDialog = { open: false };
+  app.el.moreMenu = { open: false };
+  const event = { key: 'Escape', preventDefault: vi.fn() };
+  handleKeydown(app, { ...event, isComposing: true });
+  handleKeydown(app, { ...event, defaultPrevented: true });
+  expect(app.panels.close).not.toHaveBeenCalled();
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  handleKeydown(app, event);
+  expect(app.panels.close).toHaveBeenCalledOnce();
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+});
+
+it('does not repeat the same capture validation alert on resize', () => {
+  const options = { format: 'share', resolution: 'screen', duration: 6, fps: 30 };
+  let error = '';
+  const announce = vi.fn((message) => (error = message));
+  const capture = Object.assign(Object.create(CaptureController.prototype), {
+    el: {
+      captureType: { value: 'video' },
+      videoSettings: {},
+      captureError: {
+        get textContent() {
+          return error;
+        },
+        set textContent(message) {
+          announce(message);
+        },
+      },
+      captureSummary: {},
+      capturePreviewNote: {},
+      exportButton: {},
+      durationInput: { value: '0' },
+      resolutionInput: { value: options.resolution },
+      fpsInput: { value: String(options.fps) },
+      videoFormatInput: { value: options.format },
+      captureDialog: { open: true },
+    },
+    session: { png: { width: 800, height: 600 } },
+    job: null,
+    preferences: { capture: options },
+    callbacks: { savePreferences: vi.fn() },
+    renderPreview: vi.fn(),
+  });
+  capture.prepare();
+  expect(error).toContain('seconds');
+  expect(capture.el.exportButton.disabled).toBe(true);
+  capture.refresh();
+  capture.refresh();
+  expect(announce).toHaveBeenCalledOnce();
+  capture.el.durationInput.value = '6';
+  capture.refresh();
+  expect(error).toBe('');
+  expect(capture.el.exportButton.disabled).toBe(false);
+  expect(announce).toHaveBeenCalledTimes(2);
+});
+
 it('keeps the storage warning independent of action feedback until persistence recovers', () => {
   vi.useFakeTimers();
   const app = setup();
   let blocked = true;
   vi.stubGlobal('localStorage', {
+    getItem() {
+      return null;
+    },
     setItem() {
       if (blocked) throw new Error('Storage blocked');
     },

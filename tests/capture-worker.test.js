@@ -169,7 +169,7 @@ it('reports encode failures without attempting a different strategy', async () =
 });
 it('rejects invalid spec before allocating and ignores a second start', async () => {
   const data = request();
-  data.spec.duration = 121;
+  data.spec.duration = 0;
   await run(data);
   await scope.onmessage({ data: request() });
   expect(scope.postMessage).toHaveBeenCalledOnce();

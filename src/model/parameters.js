@@ -38,8 +38,6 @@ export const PARAMETERS = {
   shape: choice('icosahedron', ['icosahedron', 'disc']),
   chromaticChords: { kind: 'boolean', value: false },
   glow: { kind: 'boolean', value: false },
-  // Part of the current document, not a configurable animation parameter.
-  fadeDuration: { kind: 'fixed', value: 1 },
 };
 export const DEFAULTS = Object.freeze(
   Object.fromEntries(Object.entries(PARAMETERS).map(([key, spec]) => [key, spec.value]))
@@ -102,8 +100,9 @@ export const PRESETS = [
 export const presetValues = (preset) => ({ ...DEFAULTS, ...preset.values });
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-export function requireChoice(value, allowed) {
-  if (!allowed.includes(value)) throw new Error('Invalid document option.');
+export function requireChoice(value, allowed, field) {
+  if (!allowed.includes(value))
+    throw new Error(`Invalid ${field}: expected ${allowed.join(' or ')}.`);
   return value;
 }
 
@@ -130,8 +129,13 @@ export function displayValue(key, value, mode) {
 export function fromDisplay(key, value, mode) {
   const spec = PARAMETERS[key];
   if (spec.kind !== 'number') return normalizeParameter(key, value, mode);
-  const numeric = typeof value === 'string' && !value.trim() ? NaN : Number(value);
-  if (!Number.isFinite(numeric)) throw new Error('Invalid numeric parameter.');
+  const numeric =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim()
+        ? Number(value)
+        : NaN;
+  if (!Number.isFinite(numeric)) throw new Error(`Invalid numeric parameter "${key}".`);
   const snapped = snap(key, numeric, mode);
   return spec.toInternal ? spec.toInternal(snapped) : snapped;
 }
@@ -140,19 +144,17 @@ export function normalizeParameter(key, value, mode) {
   const spec = PARAMETERS[key];
   switch (spec.kind) {
     case 'number':
-      if (!Number.isFinite(value)) throw new Error('Invalid numeric parameter.');
+      if (!Number.isFinite(value)) throw new Error(`Invalid numeric parameter "${key}".`);
       return fromDisplay(key, spec.toDisplay ? spec.toDisplay(value) : value, mode);
     case 'choice':
-      return requireChoice(value, spec.options);
+      return requireChoice(value, spec.options, `parameter "${key}"`);
     case 'boolean':
-      if (typeof value !== 'boolean') throw new Error('Invalid switch.');
+      if (typeof value !== 'boolean') throw new Error(`Invalid switch "${key}".`);
       return value;
     case 'color':
       if (typeof value !== 'string' || (value !== 'auto' && !/^#[0-9a-f]{6}$/i.test(value)))
-        throw new Error('Invalid colour.');
+        throw new Error(`Invalid colour "${key}".`);
       return value.toLowerCase();
-    case 'fixed':
-      return spec.value;
   }
 }
 

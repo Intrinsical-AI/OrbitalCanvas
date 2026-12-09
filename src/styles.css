@@ -111,6 +111,8 @@ button:disabled {
   opacity: 0.45;
 }
 button[aria-pressed='true'],
+button[aria-selected='true'],
+.preset-card[aria-current='true'],
 button[aria-expanded='true'] {
   border-color: var(--ink);
   box-shadow: inset 0 -2px var(--ink);

@@ -10,9 +10,7 @@ const linkOptions = [
   ['appearance', 'appearance', APPEARANCES],
 ];
 const cameraNumbers = ['yaw', 'pitch', 'zoom'];
-const linkParameters = Object.keys(PARAMETERS).filter(
-  (key) => key !== 'spawnMode' && PARAMETERS[key].kind !== 'fixed'
-);
+const linkParameters = Object.keys(PARAMETERS).filter((key) => key !== 'spawnMode');
 const linkKeys = new Set([
   'v',
   ...linkOptions.map(([name]) => name),
@@ -100,6 +98,14 @@ export function decodeDocument(text) {
   return validateDocument(input);
 }
 
+// The former fixed fade field conveys no authored data. Accept its exact
+// recorded constant in existing saved compositions, never an editable value.
+function readStoredDocument(raw) {
+  const input = JSON.parse(raw);
+  if (input?.parameters?.fadeDuration === 1) delete input.parameters.fadeDuration;
+  return validateDocument(input);
+}
+
 export function loadDocument(hash, appearance, storage) {
   if (hash) {
     try {
@@ -110,9 +116,23 @@ export function loadDocument(hash, appearance, storage) {
   }
   try {
     const saved = (storage ?? localStorage).getItem(DOCUMENT_KEY);
-    if (saved) return { document: validateDocument(JSON.parse(saved)), source: 'storage' };
-  } catch {
-    // A blocked or invalid store cannot prevent opening the editor.
+    if (saved !== null) {
+      try {
+        return { document: readStoredDocument(saved), source: 'storage' };
+      } catch (error) {
+        return {
+          document: defaultDocument(appearance),
+          source: 'defaults',
+          error: `Saved composition could not be opened: ${error.message} Original data is retained for recovery.`,
+        };
+      }
+    }
+  } catch (error) {
+    return {
+      document: defaultDocument(appearance),
+      source: 'defaults',
+      error: `Could not read saved composition: ${error.message}`,
+    };
   }
   return { document: defaultDocument(appearance), source: 'defaults' };
 }
@@ -125,7 +145,35 @@ function store(key, value, storage) {
     return false;
   }
 }
-export const storeDocument = (document, storage) => store(DOCUMENT_KEY, document, storage);
+/** Never overwrite an unreadable composition without retaining its exact bytes. */
+export function storeDocument(document, storage) {
+  try {
+    const target = storage ?? localStorage;
+    const value = JSON.stringify(validateDocument(document));
+    const saved = target.getItem(DOCUMENT_KEY);
+    let recoveryKey = null;
+    if (saved !== null) {
+      try {
+        readStoredDocument(saved);
+      } catch {
+        let index = 1;
+        for (;;) {
+          const key = `${DOCUMENT_KEY}:recovery:${index++}`;
+          const existing = target.getItem(key);
+          if (existing === saved || existing === null) {
+            if (existing === null) target.setItem(key, saved);
+            recoveryKey = key;
+            break;
+          }
+        }
+      }
+    }
+    target.setItem(DOCUMENT_KEY, value);
+    return { ok: true, recoveryKey };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
 export const storePreferences = (preferences, storage) =>
   store(PREFERENCES_KEY, preferences, storage);
 

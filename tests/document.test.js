@@ -9,7 +9,7 @@ import {
   displayValue,
   varyValues,
 } from '../src/model/parameters.js';
-import { defaultDocument, validateDocument } from '../src/model/document.js';
+import { defaultDocument, fieldChanges, validateDocument } from '../src/model/document.js';
 import {
   decodeDocument,
   encodeDocument,
@@ -33,9 +33,18 @@ function storage(entries = {}) {
 
 describe('the authored inventory', () => {
   it('preserves the exact baseline defaults, presets, ranges and current document', () => {
-    expect(DEFAULTS).toEqual(inventory.defaults);
+    const authored = (parameters) =>
+      Object.fromEntries(Object.entries(parameters).filter(([key]) => key !== 'fadeDuration'));
+    expect(DEFAULTS).toEqual(authored(inventory.defaults));
     expect(PRESETS).toEqual(inventory.presets);
-    expect(defaultDocument()).toEqual(inventory.document);
+    expect(defaultDocument()).toEqual({
+      ...inventory.document,
+      parameters: authored(inventory.document.parameters),
+    });
+    // The recorded fixed engine constant did not carry an authored value.
+    expect(
+      loadDocument('', 'dark', storage({ [DOC_KEY]: JSON.stringify(inventory.document) })).document
+    ).toEqual(defaultDocument());
     for (const [key, [safe, experimental]] of Object.entries(inventory.ranges)) {
       expect(rangeBounds(key, 'safe')).toEqual(safe);
       expect(rangeBounds(key, 'experimental')).toEqual(experimental);
@@ -61,6 +70,12 @@ describe('the authored inventory', () => {
       expect(displayValue(key, fromDisplay(key, min - 10000, mode), mode)).toBe(min);
     }
   });
+  it.each([null, false, [], ['12'], {}, '', ' '])(
+    'does not coerce non-numeric display input %j',
+    (value) => {
+      expect(() => fromDisplay('size', value, 'safe')).toThrow(/numeric parameter "size"/);
+    }
+  );
   it('keeps degree, percent, seconds and step-grid conversions exact', () => {
     expect(fromDisplay('planeAngle', 90, 'safe')).toBe(Math.PI / 2);
     expect(fromDisplay('innerRatio', 65, 'safe')).toBe(0.65);
@@ -155,15 +170,28 @@ describe('current document persistence', () => {
     expect(doc.parameters.numPoints).toBe(128);
     expect(doc.camera.zoom).toBe(3);
     expect(doc.camera.pitch).toBeCloseTo((89 * Math.PI) / 180, 12);
-    expect(
-      validateDocument({ ...doc, parameters: { ...doc.parameters, unknown: 1 } }).parameters
-    ).not.toHaveProperty('unknown');
-    expect(
-      validateDocument({ ...doc, parameters: { ...doc.parameters, fadeDuration: 4 } }).parameters
-        .fadeDuration
-    ).toBe(1);
+    expect(() =>
+      validateDocument({ ...doc, parameters: { ...doc.parameters, unknown: 1 } })
+    ).toThrow(/unknown.*"unknown"/i);
+    expect(() =>
+      validateDocument({ ...doc, parameters: { ...doc.parameters, fadeDuration: 4 } })
+    ).toThrow(/fadeDuration/);
     expect(decodeDocument('#v=2&color=%23FFFFFF').parameters.color).toBe('#ffffff');
     expect(decodeDocument('#v=2&color=auto').parameters.color).toBe('auto');
+  });
+  it('rejects unknown and invalid authored fields atomically, regardless of range changes', () => {
+    const doc = defaultDocument();
+    for (const range of [{}, { rangeMode: 'experimental' }]) {
+      expect(() => fieldChanges(doc, { ...range, parameters: { numPoint: 30 } })).toThrow(
+        /numPoint/
+      );
+      expect(() => fieldChanges(doc, { ...range, parameters: { size: null } })).toThrow(
+        /numeric parameter/
+      );
+      expect(() => fieldChanges(doc, { ...range, camera: { yawn: 1 } })).toThrow(/yawn/);
+    }
+    expect(doc).toEqual(defaultDocument());
+    expect(() => validateDocument({ version: 2, parameters: null })).toThrow(/parameter/);
   });
   it('interprets display units after selecting the range, regardless of key order', () => {
     const link = '#v=2&view=2d&numPoints=180&planeAngle=45&innerRatio=30&ringSpacing=8&orbit=0';
@@ -215,7 +243,7 @@ describe('current document persistence', () => {
   it('keeps current storage keys and writes only validated current snapshots', () => {
     const store = storage();
     const doc = defaultDocument();
-    expect(storeDocument(doc, store)).toBe(true);
+    expect(storeDocument(doc, store)).toEqual({ ok: true, recoveryKey: null });
     expect(JSON.parse(store.data.get(DOC_KEY))).toEqual(doc);
     const prefs = readPreferences(store);
     prefs.capture.resolution = 'feed';
@@ -227,10 +255,32 @@ describe('current document persistence', () => {
     'invalid saved document %s uses defaults without writing',
     (value) => {
       const store = storage({ [DOC_KEY]: value });
-      expect(loadDocument('', 'light', store).document).toEqual(defaultDocument('light'));
+      const loaded = loadDocument('', 'light', store);
+      expect(loaded.document).toEqual(defaultDocument('light'));
+      expect(loaded.error).toContain('Saved composition could not be opened');
       expect(store.data.get(DOC_KEY)).toBe(value);
+      const saved = storeDocument(defaultDocument('light'), store);
+      expect(saved).toEqual({ ok: true, recoveryKey: DOC_KEY + ':recovery:1' });
+      expect(store.data.get(saved.recoveryKey)).toBe(value);
+      expect(JSON.parse(store.data.get(DOC_KEY))).toEqual(defaultDocument('light'));
     }
   );
+  it('never overwrites unreadable bytes when backup fails, or replaces an older recovery', () => {
+    const original = 'unreadable';
+    const store = storage({ [DOC_KEY]: original, [DOC_KEY + ':recovery:1']: 'earlier' });
+    const blocked = {
+      ...store,
+      setItem() {
+        throw new Error('quota');
+      },
+    };
+    expect(storeDocument(defaultDocument(), blocked)).toEqual({ ok: false, error: 'quota' });
+    expect(store.data.get(DOC_KEY)).toBe(original);
+    const result = storeDocument(defaultDocument(), store);
+    expect(result).toEqual({ ok: true, recoveryKey: DOC_KEY + ':recovery:2' });
+    expect(store.data.get(DOC_KEY + ':recovery:1')).toBe('earlier');
+    expect(store.data.get(result.recoveryKey)).toBe(original);
+  });
   it('handles blocked storage and validates preferences independently', () => {
     const blocked = {
       getItem() {
@@ -240,7 +290,10 @@ describe('current document persistence', () => {
         throw new Error('blocked');
       },
     };
-    expect(storeDocument(defaultDocument(), blocked)).toBe(false);
+    expect(storeDocument(defaultDocument(), blocked)).toMatchObject({
+      ok: false,
+      error: 'blocked',
+    });
     expect(loadDocument('', 'light', blocked).document).toEqual(defaultDocument('light'));
     expect(readPreferences(blocked)).toEqual(readPreferences(storage()));
     expect(
@@ -251,7 +304,7 @@ describe('current document persistence', () => {
       )
     ).toMatchObject({
       shortcuts: false,
-      capture: { format: 'share', resolution: 'screen', fps: 30, duration: 120 },
+      capture: { format: 'share', resolution: 'screen', fps: 30, duration: 999 },
     });
   });
 });

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   captureSize,
-  captureLimit,
+  recommendedDuration,
   validateCaptureSpec,
   capturePreferences,
   RESOLUTIONS,
@@ -38,12 +38,13 @@ it('preserves all output sizes and default settings', () => {
   });
   expect(captureSize('screen', { width: 641, height: 481 })).toEqual({ width: 640, height: 480 });
 });
-it('bounds pixel-frame work and keeps 120 FPS exclusive to Automatic', () => {
-  expect(captureLimit(screen, 60)).toBe(30);
-  expect(captureLimit(screen, 120)).toBe(15);
-  expect(() => validateCaptureSpec({ ...spec, fps: 120, duration: 16, format: 'auto' })).toThrow(
-    /reduce FPS/
+it('recommends pixel-frame work without rejecting longer exports and keeps 120 FPS exclusive to Automatic', () => {
+  expect(recommendedDuration(screen, 60)).toBe(30);
+  expect(recommendedDuration(screen, 120)).toBe(15);
+  expect(validateCaptureSpec({ ...spec, fps: 120, duration: 16, format: 'auto' }).duration).toBe(
+    16
   );
+  expect(validateCaptureSpec({ ...spec, duration: 121 }).duration).toBe(121);
   expect(() => validateCaptureSpec({ ...spec, fps: 120 })).toThrow(/up to 60 FPS/);
   expect(validateCaptureSpec({ ...spec, fps: 60, duration: 30 })).toMatchObject({
     fps: 60,
@@ -51,7 +52,7 @@ it('bounds pixel-frame work and keeps 120 FPS exclusive to Automatic', () => {
   });
   expect(validateCaptureSpec({ ...spec, fps: 120, duration: 15, format: 'auto' }).fps).toBe(120);
 });
-it.each([0, NaN, 1.2, 121])('rejects invalid duration %s', (duration) =>
+it.each([0, NaN, 1.2, Number.MAX_SAFE_INTEGER])('rejects invalid duration %s', (duration) =>
   expect(() => validateCaptureSpec({ ...spec, duration })).toThrow()
 );
 it.each([0, NaN, Infinity, -1])('rejects invalid screen width %s', (width) =>
