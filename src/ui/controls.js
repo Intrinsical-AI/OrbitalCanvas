@@ -126,7 +126,7 @@ export class Controls {
         numeric.setAttribute('aria-label', title + ' value');
         this.on(numeric, 'change', () => this.numeric(key, numeric, change));
         this.on(numeric, 'keydown', (event) => {
-          if (event.key === 'Enter') {
+          if (event.key === 'Enter' && !event.isComposing && !event.defaultPrevented) {
             this.numeric(key, numeric, change);
             numeric.blur();
             input.focus();
@@ -144,27 +144,31 @@ export class Controls {
         input.type = 'range';
         this.on(input, 'pointerdown', () => this.callbacks.begin(title));
         this.on(input, 'pointercancel', () => this.callbacks.cancel());
-        let keyboard = false;
+        const keys = new Set();
         this.on(input, 'keydown', (event) => {
-          if (ADJUST_KEYS.includes(event.key)) {
-            keyboard = true;
+          if (
+            ADJUST_KEYS.includes(event.key) &&
+            !event.defaultPrevented &&
+            !event.isComposing &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey
+          ) {
+            keys.add(event.code);
             this.callbacks.begin(title);
           }
         });
         this.on(input, 'keyup', (event) => {
-          if (ADJUST_KEYS.includes(event.key)) {
-            keyboard = false;
-            this.callbacks.commit();
-          }
+          if (keys.delete(event.code) && !keys.size) this.callbacks.commit();
         });
         this.on(input, 'input', () =>
           change(fromDisplay(key, input.value, this.document.rangeMode), false)
         );
         this.on(input, 'change', () => {
-          if (!keyboard) this.callbacks.commit();
+          if (!keys.size) this.callbacks.commit();
         });
         this.on(input, 'blur', () => {
-          keyboard = false;
+          keys.clear();
           this.callbacks.commit();
         });
         this.on(input, 'dblclick', resetValue);
@@ -235,11 +239,18 @@ export class Controls {
   }
   sync() {
     const doc = this.document;
+    const focused = document.activeElement;
+    let fallback;
     for (const { key, row, input, numeric, auto, reset, unit } of this.fields) {
       const spec = PARAMETERS[key];
       const value = doc.parameters[key];
-      setProperty(row, 'hidden', fieldHidden(key, doc));
+      const hidden = fieldHidden(key, doc);
       const disabled = fieldDisabled(key, doc);
+      if ((hidden || disabled) && row.contains(focused))
+        fallback = hidden
+          ? row.closest('details')?.querySelector('summary')
+          : document.getElementById('chordAlphaControl');
+      setProperty(row, 'hidden', hidden);
       setProperty(reset, 'disabled', disabled);
       if (CHORD_FIELDS.includes(key)) {
         const hint = disabled ? CHORD_HINT_ID : null;
@@ -278,6 +289,13 @@ export class Controls {
     setProperty(this.chordHint, 'hidden', doc.parameters.chordAlpha !== 0);
     for (const { keys, reset } of this.groups.values())
       setProperty(reset, 'disabled', !keys.some((key) => resettable(key, doc)));
+    // Undo can hide or disable a focused dependent control. Keep focus on
+    // its setting or enclosing group, visibly and without stealing other focus.
+    if (
+      fallback &&
+      (document.activeElement === focused || document.activeElement === document.body)
+    )
+      fallback.focus();
   }
   destroy() {
     this.listeners.abort();

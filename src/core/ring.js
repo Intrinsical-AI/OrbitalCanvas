@@ -1,8 +1,6 @@
-import { DEFAULTS } from '../model/parameters.js';
-
 const TAU = 2 * Math.PI;
 export const TIME_EPSILON = 1e-9;
-const FADE_DURATION = DEFAULTS.fadeDuration;
+const FADE_DURATION = 1;
 
 /** Ring orientation is a function of creation index; phase is integrated independently. */
 export function orientRing(ring, planeAngle) {

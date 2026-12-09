@@ -2,15 +2,15 @@ import {
   FORMATS,
   RESOLUTIONS,
   FPS_OPTIONS,
-  MAX_DURATION,
   captureSize,
-  captureLimit,
+  recommendedDuration,
   validateCaptureSpec,
 } from '../capture/spec.js';
 import { Artwork } from '../view/artwork.js';
 import { currentDpr } from '../view/viewport.js';
 import { runVideoExport } from '../capture/run.js';
 import { download } from './download.js';
+import { setProperty, setText } from './dom.js';
 
 const FORMAT_LABELS = {
   share: 'MP4 · H.264 for sharing',
@@ -51,7 +51,6 @@ export class CaptureController {
     );
     fillOptions(el.fpsInput, FPS_OPTIONS, String);
     el.durationInput.min = '1';
-    el.durationInput.max = String(MAX_DURATION);
     el.durationInput.step = '1';
     this.bind(on);
   }
@@ -135,23 +134,25 @@ export class CaptureController {
   prepare() {
     const e = this.el;
     const video = e.captureType.value === 'video';
-    e.videoSettings.hidden = !video;
-    e.exportButton.textContent = video ? 'Export video' : 'Save PNG';
-    e.captureError.textContent = '';
+    setProperty(e.videoSettings, 'hidden', !video);
+    setText(e.exportButton, video ? 'Export video' : 'Save PNG');
     this.spec = null;
+    let validationError = '';
     let size = this.session.png;
     if (video) {
       const options = this.options();
       size = captureSize(options.resolution, size);
-      const limit = captureLimit(size, options.fps);
-      e.durationInput.max = String(limit);
+      const recommended = recommendedDuration(size, options.fps);
       try {
         this.spec = validateCaptureSpec({ ...options, ...size });
       } catch (error) {
-        e.captureError.textContent = error.message;
+        validationError = error.message;
       }
-      e.captureSummary.textContent = `${size.width} × ${size.height} · up to ${limit} s at ${options.fps} FPS`;
-      e.capturePreviewNote.textContent = 'Reproducible restart · complete ring set · frame zero';
+      setText(
+        e.captureSummary,
+        `${size.width} × ${size.height} · recommended up to ${recommended} s at ${options.fps} FPS${options.duration > recommended ? ' · longer export may take time or reach the file limit' : ''}`
+      );
+      setText(e.capturePreviewNote, 'Reproducible restart · complete ring set · frame zero');
       if (
         this.spec &&
         Object.keys(options).some((key) => options[key] !== this.preferences.capture[key])
@@ -160,10 +161,11 @@ export class CaptureController {
         this.callbacks.savePreferences();
       }
     } else {
-      e.captureSummary.textContent = `${size.width} × ${size.height} · native PNG`;
-      e.capturePreviewNote.textContent = 'Exact current frame · includes accumulated trails';
+      setText(e.captureSummary, `${size.width} × ${size.height} · native PNG`);
+      setText(e.capturePreviewNote, 'Exact current frame · includes accumulated trails');
     }
-    e.exportButton.disabled = video && !this.spec;
+    setText(e.captureError, validationError);
+    setProperty(e.exportButton, 'disabled', video && !this.spec);
     this.renderPreview(size, video);
   }
   refresh() {
@@ -174,7 +176,7 @@ export class CaptureController {
       this.releasePreview();
       this.spec = null;
       this.el.exportButton.disabled = true;
-      this.el.captureError.textContent = error.message;
+      setText(this.el.captureError, error.message);
     }
   }
   async export() {
@@ -208,14 +210,16 @@ export class CaptureController {
         (state) => {
           if (this.destroyed || job.signal.aborted) return;
           if (state.type === 'progress') {
-            e.captureProgress.value = state.progress;
-            e.exportStatus.textContent = Math.round(state.progress * 100) + '% · Encoding video';
+            setProperty(e.captureProgress, 'value', state.progress);
+            setText(e.exportStatus, Math.round(state.progress * 100) + '% · Encoding video');
           } else if (state.phase === 'finalizing') {
-            e.captureProgress.value = 1;
-            e.exportStatus.textContent = '100% · Finalizing video';
+            setProperty(e.captureProgress, 'value', 1);
+            setText(e.exportStatus, '100% · Finalizing video');
           } else
-            e.exportStatus.textContent =
-              state.phase === 'encoding' ? 'Encoding video' : 'Preparing video';
+            setText(
+              e.exportStatus,
+              state.phase === 'encoding' ? 'Encoding video' : 'Preparing video'
+            );
         }
       );
       if (!this.destroyed && !job.signal.aborted)

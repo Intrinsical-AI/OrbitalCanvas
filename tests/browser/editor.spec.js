@@ -1,4 +1,5 @@
 import {
+  inspectorAction,
   test,
   INTERACTION_LINK,
   expect,
@@ -50,7 +51,7 @@ test('no-op and cancelled gestures preserve the link; effective commits persist 
   const field = page.getByRole('spinbutton', { name: 'Particle size value', exact: true });
   await field.focus();
   await page.keyboard.press('Control+y');
-  await expect(page.locator('#panel [data-action="redo"]')).toBeEnabled();
+  await expect(inspectorAction(page, 'Redo')).toBeEnabled();
   expect(await writes(page)).toBe(2);
   await page.locator('#canvas').focus();
   await page.keyboard.press('Control+y');
@@ -78,8 +79,11 @@ test('slider keyboard gestures group repeats; pending edits abandon redo', async
   await slider.focus();
   await page.keyboard.down('ArrowRight');
   await page.keyboard.down('ArrowRight');
+  await page.keyboard.down('ArrowUp');
   expect(await writes(page)).toBe(0);
   await page.keyboard.up('ArrowRight');
+  expect(await writes(page)).toBe(0);
+  await page.keyboard.up('ArrowUp');
   await expect.poll(() => writes(page)).toBe(1);
   const changed = (await storedDocument(page)).parameters.size;
   expect(changed).toBeGreaterThan(3);
@@ -90,7 +94,7 @@ test('slider keyboard gestures group repeats; pending edits abandon redo', async
   await page.keyboard.down('ArrowRight');
   await page.keyboard.press('Control+Shift+z');
   await page.keyboard.up('ArrowRight');
-  await expect(page.locator('#panel [data-action="redo"]')).toBeDisabled();
+  await expect(inspectorAction(page, 'Redo')).toBeDisabled();
   expect((await storedDocument(page)).parameters.size).toBeGreaterThan(3);
 });
 
@@ -151,12 +155,16 @@ test('presets keep the inventory, restore lifecycle and reapply without artifici
   ).toBe(true);
   await page.locator('[data-preset="armature"]').click();
   await expect(page.locator('#presetName')).toHaveText('Armature');
+  await expect(page.locator('[data-preset="armature"]')).toHaveAttribute('aria-current', 'true');
   await expect(page.locator('.preset-state')).toHaveText('Current preset: Armature');
   await expect(page.locator('.preset-state')).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: testInfo.outputPath('presets-light.png') });
   await expect(page.locator('#restartButton')).toHaveText('Restart introduction');
   let doc = await storedDocument(page);
-  expect(doc.parameters).toEqual({ ...inventory.defaults, ...inventory.presets[1].values });
+  const authoredDefaults = Object.fromEntries(
+    Object.entries(inventory.defaults).filter(([key]) => key !== 'fadeDuration')
+  );
+  expect(doc.parameters).toEqual({ ...authoredDefaults, ...inventory.presets[1].values });
   expect(doc).toMatchObject({
     view: '2d',
     appearance: 'light',
@@ -176,6 +184,7 @@ test('presets keep the inventory, restore lifecycle and reapply without artifici
   expect(doc.parameters.shape).toBe('icosahedron');
   expect(doc.camera.zoom).toBe(2);
   await expect(page.locator('#presetName')).toHaveText('Custom');
+  await expect(page.locator('#presetCards [aria-current="true"]')).toHaveCount(0);
 });
 
 test('numeric fields snap, clamp and recover from blank input; Auto colour remains distinct', async ({
@@ -223,7 +232,13 @@ test('parameter changes leave unrelated DOM labels and selections intact', async
       window.testUnrelatedMutations += records.length;
     });
     const watch = window.testUnrelatedObserver;
-    for (const id of ['presetName', 'themeButton', 'restartButton', 'compositionSummary'])
+    for (const id of [
+      'presetName',
+      'themeButton',
+      'restartButton',
+      'compositionSummary',
+      'cameraSummary',
+    ])
       watch.observe(document.getElementById(id), {
         childList: true,
         characterData: true,
@@ -231,12 +246,12 @@ test('parameter changes leave unrelated DOM labels and selections intact', async
       });
     watch.observe(document.getElementById('canvas'), {
       attributes: true,
-      attributeFilter: ['aria-label', 'data-view'],
+      attributeFilter: ['aria-label', 'role', 'aria-describedby', 'data-view'],
     });
     for (const id of ['viewToggle', 'presetCards'])
       watch.observe(document.getElementById(id), {
         attributes: true,
-        attributeFilter: ['aria-pressed'],
+        attributeFilter: ['aria-pressed', 'aria-current'],
         subtree: true,
       });
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -260,7 +275,7 @@ test('an unchanged group reset preserves its shared link and creates no edit', a
   await page.getByText('Form · Advanced', { exact: true }).click();
   await page.getByRole('button', { name: 'Reset Form', exact: true }).click();
   await expect(page.locator('#statusLine')).toHaveText('Form already at defaults');
-  await expect(page.locator('#panel [data-action="undo"]')).toBeDisabled();
+  await expect(inspectorAction(page, 'Undo')).toBeDisabled();
   expect(await writes(page)).toBe(0);
   expect(new URL(page.url()).hash).toBe(hash);
   await expect(page.locator('#numPointsControl')).toHaveValue('12');
@@ -292,7 +307,7 @@ test('group resets affect only applicable enabled advanced controls in one trans
   await resetForm.click();
   expect(await writes(page)).toBe(1);
   await undo(page);
-  await expect(page.locator('#panel [data-action="undo"]')).toBeDisabled();
+  await expect(inspectorAction(page, 'Undo')).toBeDisabled();
   expect((await storedDocument(page)).parameters).toMatchObject({
     innerRatio: 0.3,
     ringSpacing: 0.12,
@@ -348,6 +363,24 @@ test('group resets affect only applicable enabled advanced controls in one trans
     'aria-describedby',
     'edgeFrequencyUnit'
   );
+});
+
+test('undo restores visible focus when a dependent chord control becomes disabled', async ({
+  page,
+}) => {
+  await openEditor(page, '#v=2&chordAlpha=0&orbit=0');
+  await editPanel(page);
+  await numeric(page, 'Chord opacity', 0.14);
+  await page.getByText('Style · Advanced', { exact: true }).click();
+  const dependent = page.locator('#lineWidthControl');
+  await expect(dependent).toBeEnabled();
+  await dependent.focus();
+  await page.keyboard.press('Control+z');
+  await expect(dependent).toBeDisabled();
+  await expect(page.locator('#chordAlphaControl')).toBeFocused();
+  await page.keyboard.press('Control+Shift+z');
+  await expect(dependent).toBeEnabled();
+  await expect(page.locator('#chordAlphaControl')).toBeFocused();
 });
 
 test('reset document restores the full document without resetting preferences', async ({
@@ -437,7 +470,7 @@ test('recenter commands are no-ops in 2D and work again in 3D', async ({ page })
   await canvas.dblclick();
   await canvas.focus();
   await page.keyboard.press('0');
-  await expect(page.locator('#panel [data-action="undo"]')).toBeDisabled();
+  await expect(inspectorAction(page, 'Undo')).toBeDisabled();
   expect(await writes(page)).toBe(0);
   expect(new URL(page.url()).hash).toBe(hash);
   await page.locator('#viewToggle [data-value="3d"]').click();
@@ -500,8 +533,13 @@ test('late clipboard failures cannot resurrect a stale configuration link', asyn
   await more(page, 'shareButton');
   await expect.poll(() => page.evaluate(() => typeof window.testRejectShare)).toBe('function');
   await editPanel(page);
-  await numeric(page, 'Particle size', 4);
+  const size = page.getByRole('spinbutton', { name: 'Particle size value', exact: true });
+  await size.fill('4');
   await rejectPending();
+  await expect(page.locator('#shareLink')).toBeVisible();
+  await expect(size).toBeFocused();
+  await expect(size).toHaveValue('4');
+  await size.press('Enter');
   await expect(page.locator('#shareLink')).toBeHidden();
   expect(new URL(page.url()).hash).toBe('');
 

@@ -74,11 +74,13 @@
         <div class="artwork">
           <canvas
             id="canvas"
+            role="application"
             tabindex="0"
-            aria-label="Orbital composition. Arrow keys orbit; plus and minus zoom."
-            aria-describedby="compositionSummary"
+            aria-label="Orbital composition"
+            aria-describedby="compositionSummary cameraSummary"
           ></canvas>
           <p id="compositionSummary" class="sr-only"></p>
+          <p id="cameraSummary" class="sr-only"></p>
           <div id="messages" class="messages">
             <p id="budgetNotice" role="status"></p>
             <p id="storageNotice" role="status"></p>
@@ -120,12 +122,29 @@
               </button>
             </div>
           </header>
-          <nav class="panel__tabs" aria-label="Inspector pages">
-            <button type="button" id="exploreTab" aria-pressed="true">Presets</button
-            ><button type="button" id="editTab" aria-pressed="false">Edit</button>
-          </nav>
-          <div class="panel__body">
-            <section id="explorePage">
+          <div class="panel__tabs" role="tablist" aria-label="Inspector pages">
+            <button
+              type="button"
+              id="exploreTab"
+              role="tab"
+              aria-selected="true"
+              aria-controls="explorePage"
+            >
+              Presets
+            </button>
+            <button
+              type="button"
+              id="editTab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="editPage"
+              tabindex="-1"
+            >
+              Edit
+            </button>
+          </div>
+          <div id="panelBody" class="panel__body">
+            <section id="explorePage" role="tabpanel" aria-labelledby="exploreTab">
               <p class="preset-state">Current preset: <strong id="presetName">Default</strong></p>
               <div id="presetCards" class="preset-grid"></div>
               <div class="variation">
@@ -141,7 +160,7 @@
                 <p class="note">Keep your colour, shape and camera. Explore nearby values.</p>
               </div>
             </section>
-            <section id="editPage" hidden>
+            <section id="editPage" role="tabpanel" aria-labelledby="editTab" hidden>
               <div id="controlsPanel"></div>
               <details class="control-group" id="sceneSettings">
                 <summary>Scene &amp; camera</summary>
@@ -181,7 +200,7 @@
           type="button"
           id="presetsButton"
           data-action="presets"
-          aria-controls="panel"
+          aria-controls="explorePage"
           aria-expanded="false"
         >
           Presets
@@ -190,7 +209,7 @@
           type="button"
           id="panelToggle"
           data-action="edit"
-          aria-controls="panel"
+          aria-controls="editPage"
           aria-expanded="false"
         >
           Edit
@@ -241,7 +260,12 @@
       </header>
       <div class="capture-layout">
         <div class="capture-preview">
-          <canvas id="capturePreview" aria-label="Capture preview"></canvas>
+          <canvas
+            id="capturePreview"
+            role="img"
+            aria-label="Capture preview"
+            aria-describedby="capturePreviewNote"
+          ></canvas>
           <p id="capturePreviewNote" class="note"></p>
         </div>
         <div class="capture-settings">
