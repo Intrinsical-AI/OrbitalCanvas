@@ -5,6 +5,9 @@ Canvas2D. One 3D simulation has two projections: a perspective orbit camera and 
 view. Switching projection preserves the scene. No backend or external service is required;
 fonts and preset previews are bundled locally.
 
+[Open Orbital Canvas](https://intrinsical-ai.github.io/OrbitalCanvas/). GitHub Pages
+publishes the tested `dist/` artifact from `main` after the Chromium, Firefox and WebKit checks pass.
+
 ![Desktop editor](resources/interface.png)
 
 Inspired by [Geometría Aurea](https://instagram.com/geometria_aurea/).
