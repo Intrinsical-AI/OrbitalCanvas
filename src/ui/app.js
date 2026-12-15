@@ -29,8 +29,8 @@ export class App {
     this.abort = new AbortController();
     this.preferences = readPreferences();
     this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const boot = loadDocument(location.hash, systemAppearance());
-    if (this.reducedMotion && boot.source === 'defaults') boot.document.camera.autoOrbit = false;
+    this.documentHash = location.hash;
+    const boot = this.loadComposition(this.documentHash);
     this.editor = new Editor(boot.document);
     this.destroyed = this.dirty = false;
     this.statusTimer = null;
@@ -77,6 +77,7 @@ export class App {
       status: (message, options) => this.status(message, options),
       savePreferences: () => storePreferences(this.preferences),
       beforeVideoExport: () => this.sharing.clear(),
+      afterVideoExport: (feedback) => this.followHash(feedback),
       close: (wasRunning) => {
         this.sharing.clear();
         if (wasRunning) this.start();
@@ -103,6 +104,62 @@ export class App {
   }
   get running() {
     return this.animation.running;
+  }
+  get navigating() {
+    return this.documentHash !== location.hash;
+  }
+  replaceHash(url) {
+    window.history.replaceState(null, '', url);
+    this.documentHash = url.hash;
+  }
+  loadComposition(hash) {
+    const result = loadDocument(hash, systemAppearance());
+    if (this.reducedMotion && result.source === 'defaults')
+      result.document.camera.autoOrbit = false;
+    return result;
+  }
+  followHash(exportFeedback) {
+    const e = this.el;
+    setText(
+      e.captureNavigation,
+      this.navigating && this.capture.exporting
+        ? 'The new configuration will open after export.'
+        : ''
+    );
+    if (!this.navigating || this.capture.exporting) return false;
+
+    // Finish the old edit while the new URL is still distinct from its document's hash.
+    this.controls.retireRangeDrag();
+    const focused = this.doc.activeElement;
+    const input = e.controlsPanel.contains(focused) && focused.matches('input');
+    if (input) focused.blur();
+    this.finishEdit();
+    this.documentHash = location.hash;
+    this.sharing.clear();
+    this.capture.invalidatePng();
+    if (e.captureDialog.open) this.capture.close();
+    if (e.shortcuts.open) e.shortcuts.close();
+
+    const incoming = this.loadComposition(this.documentHash);
+    this.editor.load(incoming.document);
+    if (this.dirty) setText(e.storageNotice, 'The previous composition could not be saved.');
+    else setText(e.storageNotice, this.recoveryNotice);
+    this.dirty = false;
+    this.restart('full');
+    this.flushArtwork();
+    this.paintHistory();
+    this.describeCamera();
+    if (focused && focused !== this.doc.body && this.doc.activeElement === this.doc.body) {
+      const target =
+        input && !focused.disabled && focused.getClientRects().length ? focused : e.canvas;
+      target.focus({ preventScroll: true });
+    }
+
+    const message = incoming.error || 'Composition opened';
+    this.status([exportFeedback?.message, message].filter(Boolean).join(' · '), {
+      transient: !incoming.error && !exportFeedback?.failed,
+    });
+    return true;
   }
   begin(label) {
     // A new gesture takes precedence over a pending share's asynchronous focus/feedback.
@@ -172,10 +229,10 @@ export class App {
     if (changes.some(({ group, key }) => group === 'camera' || key === 'view'))
       this.describeCamera();
     this.sharing.clear();
-    if (location.hash) {
+    if (location.hash && !this.navigating) {
       const url = new URL(location.href);
       url.hash = '';
-      window.history.replaceState(null, '', url);
+      this.replaceHash(url);
     }
     this.paintHistory();
     this.persist();
@@ -512,6 +569,7 @@ export class App {
       storePreferences(this.preferences);
       this.paintDiagnostics(true);
     });
+    this.on(window, 'hashchange', () => this.followHash());
     this.on(window, 'pagehide', () => this.finishEdit());
     this.on(this.doc, 'visibilitychange', () => this.visibilityChanged());
     this.on(this.doc, 'keydown', (event) => handleKeydown(this, event));

@@ -9,6 +9,11 @@ export class Editor {
     this.future = [];
     this.pending = null;
   }
+  load(document) {
+    applyFields(this.document, fieldChanges(this.document, document), 'after');
+    this.past.length = this.future.length = 0;
+    this.pending = null;
+  }
   begin(label) {
     this.pending ??= { label, changes: new Map() };
   }

@@ -78,7 +78,22 @@ export class Controls {
     this.listeners = new AbortController();
     this.fields = [];
     this.groups = new Map();
+    this.rangeDrag = null;
+    for (const type of ['pointerup', 'pointercancel'])
+      this.on(window, type, ({ pointerId }) => {
+        const drag = this.rangeDrag;
+        if (!drag || drag.pointerId !== pointerId) return;
+        if (!drag.retired) this.rangeDrag = null;
+        else
+          setTimeout(() => {
+            // The browser can dispatch the final range change on pointer release.
+            if (this.rangeDrag === drag) this.rangeDrag = null;
+          }, 0);
+      });
     this.build(groups);
+  }
+  retireRangeDrag() {
+    if (this.rangeDrag) this.rangeDrag.retired = true;
   }
   on(element, name, handler) {
     element.addEventListener(name, handler, { signal: this.listeners.signal });
@@ -163,8 +178,19 @@ export class Controls {
         head.append(numeric, suffix, reset);
         input = document.createElement('input');
         input.type = 'range';
-        this.on(input, 'pointerdown', () => this.callbacks.begin(title));
-        this.on(input, 'pointercancel', () => this.callbacks.cancel());
+        const restoreRetiredDrag = () => {
+          if (this.rangeDrag?.input !== input || !this.rangeDrag.retired) return false;
+          const { parameters, rangeMode } = this.document;
+          input.value = String(displayValue(key, parameters[key], rangeMode));
+          return true;
+        };
+        this.on(input, 'pointerdown', ({ pointerId }) => {
+          this.rangeDrag = { input, pointerId, retired: false };
+          this.callbacks.begin(title);
+        });
+        this.on(input, 'pointercancel', () => {
+          if (!restoreRetiredDrag()) this.callbacks.cancel();
+        });
         const keys = new Set();
         this.on(input, 'keydown', (event) => {
           if (
@@ -175,6 +201,7 @@ export class Controls {
             !event.metaKey &&
             !event.altKey
           ) {
+            if (this.rangeDrag?.input === input) this.rangeDrag = null;
             keys.add(event.code);
             this.callbacks.begin(title);
           }
@@ -182,11 +209,12 @@ export class Controls {
         this.on(input, 'keyup', (event) => {
           if (keys.delete(event.code) && !keys.size) this.callbacks.commit();
         });
-        this.on(input, 'input', () =>
-          change(fromDisplay(key, input.value, this.document.rangeMode), false)
-        );
+        this.on(input, 'input', () => {
+          if (!restoreRetiredDrag())
+            change(fromDisplay(key, input.value, this.document.rangeMode), false);
+        });
         this.on(input, 'change', () => {
-          if (!keys.size) this.callbacks.commit();
+          if (!restoreRetiredDrag() && !keys.size) this.callbacks.commit();
         });
         this.on(input, 'blur', () => {
           keys.clear();

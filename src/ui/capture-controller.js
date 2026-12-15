@@ -56,8 +56,12 @@ export class CaptureController {
   get exporting() {
     return this.job !== null;
   }
+  invalidatePng() {
+    this.pngGeneration = Symbol();
+  }
   savePng(canvas) {
     const session = this.session;
+    const generation = this.pngGeneration;
     const request = (this.pngRequest = Symbol());
     const e = this.el;
     const report = (message, failed = false) => {
@@ -71,7 +75,7 @@ export class CaptureController {
     };
     try {
       canvas.toBlob((blob) => {
-        if (this.destroyed) return;
+        if (this.destroyed || generation !== this.pngGeneration) return;
         try {
           if (!blob) throw new Error('PNG could not be created. Try again.');
           download(blob, 'png');
@@ -256,13 +260,17 @@ export class CaptureController {
     } finally {
       this.job = null;
       if (!this.destroyed) {
+        const error = e.captureError.textContent;
+        const message = error || e.exportStatus.textContent;
         locked.forEach((element, i) => {
           element.disabled = disabled[i];
         });
         e.cancelExportButton.hidden = true;
         e.captureProgress.hidden = true;
-        if (!this.previewSource) this.refresh('resize');
-        e.exportButton.focus();
+        if (!this.callbacks.afterVideoExport({ message, failed: Boolean(error) })) {
+          if (!this.previewSource) this.refresh('resize');
+          e.exportButton.focus();
+        }
       }
     }
   }
