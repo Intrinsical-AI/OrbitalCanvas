@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { normalizeAvcDescription } from '../src/capture/avc.js';
 
-// Each distinct record from the Firefox MP4s in the release audit, plus the
-// High and Constrained Baseline records from its direct VideoEncoder probes.
+// Records from the release audit and direct VideoEncoder probes, including
+// Firefox 162 with the reserved-bit defect and no duplicated NAL headers.
 const defective = [
   [
     'Firefox Main, five local exports',
@@ -17,12 +17,22 @@ const defective = [
   [
     'Firefox High',
     '0164001e03010019676764001eacd941d0afba840000030004007a12003c58b6580100066868ebecb22c',
-    '0164001effe100186764001eacd941d0afba840000030004007a12003c58b65801000568ebecb22c',
+    '0164001effe100186764001eacd941d0afba840000030004007a12003c58b65801000568ebecb22cfdf8f800',
   ],
   [
     'Firefox Constrained Baseline',
     '0142c01e03010018676742c01ed901d0afba840000030004007a12003c58b9200100056868cb8cb2',
     '0142c01effe100176742c01ed901d0afba840000030004007a12003c58b92001000468cb8cb2',
+  ],
+  [
+    'Firefox 162 Main',
+    '014d401e03010016674d401eeca0a0fd08000003000800f4240078b16cb001000468ebecb2',
+    '014d401effe10016674d401eeca0a0fd08000003000800f4240078b16cb001000468ebecb2',
+  ],
+  [
+    'Firefox 162 High',
+    '0164001e030100176764001eacd94141fa10000003001001e84800f162d96001000568ebecb22c',
+    '0164001effe100176764001eacd94141fa10000003001001e84800f162d96001000568ebecb22cfdf8f800',
   ],
 ];
 
@@ -53,11 +63,21 @@ it('preserves absent metadata and rejects incomplete or ambiguous repairs', () =
 
   const wrongProfile = Buffer.from(record);
   wrongProfile[10] = 0x64;
+  const wrongPpsHeader = Buffer.from(record);
+  wrongPpsHeader[record.length - 4] = 0x69;
   const badNaluLengthSize = Buffer.from(record);
   badNaluLengthSize[4] = 2;
   const extraData = Buffer.concat([record, Buffer.of(0)]);
   const emptyPpsPayload = Buffer.from(record.subarray(0, -3));
   emptyPpsPayload.writeUInt16BE(2, emptyPpsPayload.length - 4);
-  for (const bad of [wrongProfile, badNaluLengthSize, extraData, emptyPpsPayload])
+  const incompleteHighSps = Buffer.from('0164001e030100056764001e0001000268eb', 'hex');
+  for (const bad of [
+    wrongProfile,
+    wrongPpsHeader,
+    badNaluLengthSize,
+    extraData,
+    emptyPpsPayload,
+    incompleteHighSps,
+  ])
     expect(() => normalizeAvcDescription(bad)).toThrow('invalid H.264');
 });

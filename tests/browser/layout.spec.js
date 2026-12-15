@@ -221,6 +221,25 @@ test('compact landscape keeps scroll, keyboard access and history on rotation', 
   await expect(page.locator('#editTab')).toHaveAttribute('aria-selected', 'true');
 });
 
+test('compact landscape Capture puts the preview beside the settings', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await openEditor(page);
+  await page.locator('#captureButton').click();
+  const preview = page.locator('#capturePreview');
+  const output = page.locator('#captureType');
+  await page.screenshot({ path: testInfo.outputPath('compact-capture-png.png') });
+  const [canvas, select] = await Promise.all([preview.boundingBox(), output.boundingBox()]);
+  expect(canvas.x + canvas.width).toBeLessThanOrEqual(select.x);
+  await expect(page.locator('#exportButton')).toBeInViewport({ ratio: 1 });
+  await output.selectOption('video');
+  await page.screenshot({ path: testInfo.outputPath('compact-capture-video.png') });
+  await page.locator('#exportButton').scrollIntoViewIfNeeded();
+  await expect(page.locator('#exportButton')).toBeInViewport({ ratio: 1 });
+  await expect(preview).toBeInViewport({ ratio: 1 });
+});
+
 test('performance readout and composition summary remain useful outside Help without live-region spam', async ({
   page,
 }) => {

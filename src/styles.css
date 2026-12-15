@@ -681,6 +681,7 @@ progress {
 }
 #captureError {
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 #exportStatus,
 #captureShareStatus {
@@ -855,6 +856,18 @@ progress {
   .control__head--number {
     grid-template-columns: minmax(0, 1fr) 64px 32px 44px;
     gap: 6px;
+  }
+  .capture-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 1fr);
+    gap: 16px;
+  }
+  .capture-preview {
+    position: sticky;
+    top: 0;
+    align-self: start;
+  }
+  .capture-preview canvas {
+    max-height: 40dvh;
   }
 }
 @media (prefers-reduced-motion: reduce) {

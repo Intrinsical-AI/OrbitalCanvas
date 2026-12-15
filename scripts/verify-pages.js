@@ -25,6 +25,7 @@ async function manifest(directory) {
 async function compare(base, { name, path, sha }, deadline) {
   try {
     const response = await fetch(new URL(path, base), {
+      headers: { 'cache-control': 'no-cache' },
       redirect: 'error',
       signal: AbortSignal.any([deadline, AbortSignal.timeout(10000)]),
     });
@@ -53,22 +54,26 @@ export async function verifyPages(
 
   const files = await manifest(directory);
   const deadline = AbortSignal.timeout(timeoutMs);
-  let problems = [];
+  const problems = new Map();
   while (!deadline.aborted) {
-    problems = [];
     for (let i = 0; i < files.length && !deadline.aborted; i += CONCURRENCY) {
-      const results = await Promise.all(
-        files.slice(i, i + CONCURRENCY).map((file) => compare(base, file, deadline))
-      );
-      problems.push(...results.filter(Boolean));
+      const batch = files.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(batch.map((file) => compare(base, file, deadline)));
+      results.forEach((problem, index) => {
+        const { name } = batch[index];
+        if (problem) problems.set(name, problem);
+        else problems.delete(name);
+      });
     }
-    if (!deadline.aborted && problems.length === 0) return files.length;
+    if (!deadline.aborted && problems.size === 0) return files.length;
     if (deadline.aborted) break;
     await delay(retryMs, undefined, { signal: deadline }).catch((error) => {
       if (error.name !== 'AbortError') throw error;
     });
   }
-  throw new Error(['Timed out verifying the deployed Pages artifact.', ...problems].join('\n'));
+  throw new Error(
+    ['Timed out verifying the deployed Pages artifact.', ...problems.values()].join('\n')
+  );
 }
 
 if (import.meta.main) {

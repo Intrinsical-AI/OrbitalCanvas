@@ -18,8 +18,8 @@ let artifact, server, origin;
 async function serve(respond) {
   server = createServer((request, response) => {
     const file = files.find(([url]) => url === request.url);
-    const [status, body] = respond(request.url, file?.[2]);
-    response.writeHead(status).end(body);
+    const result = respond(request.url, file?.[2], request.headers);
+    if (result) response.writeHead(result[0]).end(result[1]);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -44,8 +44,10 @@ afterEach(async () => {
   if (artifact) await rm(artifact, { recursive: true, force: true });
 });
 
-it('verifies every build file under the Pages subpath', async () => {
-  await serve((_url, body) => (body ? [200, body] : [404, 'missing']));
+it('revalidates every build file at its published URL', async () => {
+  await serve((_url, body, headers) =>
+    headers['cache-control'] === 'no-cache' ? (body ? [200, body] : [404, 'missing']) : [200, 'old']
+  );
   await expect(verifyPages(artifact, origin)).resolves.toBe(files.length);
 });
 
@@ -67,5 +69,23 @@ it('reports missing assets and a different index after the retry window', async 
   await serve((url) => (url.endsWith('/') ? [200, 'old'] : [404, 'missing']));
   await expect(verifyPages(artifact, origin, { timeoutMs: 500, retryMs: 100 })).rejects.toThrow(
     /worker-1\.js \(HTTP 404\)[\s\S]*index\.html \(SHA-256 mismatch\)/
+  );
+});
+
+it('keeps the last known failure when a retry expires before reaching that file', async () => {
+  for (let i = 0; i < 8; i++)
+    await writeFile(join(artifact, 'assets', `asset-${i}.js`), 'export {}');
+  await writeFile(join(artifact, 'z.txt'), 'published');
+  let stalled = false;
+  await serve((url, body) => {
+    if (url.endsWith('/z.txt')) {
+      stalled = true;
+      return [404, 'missing'];
+    }
+    if (stalled && url.endsWith('/asset-0.js')) return null;
+    return [200, body ?? 'export {}'];
+  });
+  await expect(verifyPages(artifact, origin, { timeoutMs: 1000, retryMs: 20 })).rejects.toThrow(
+    'z.txt (HTTP 404)'
   );
 });

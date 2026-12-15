@@ -129,6 +129,38 @@ test('a range drag spanning navigation only edits the previous composition', asy
   expect(await writes(page)).toBe(1);
 });
 
+for (const kind of ['camera', 'slider', 'number']) {
+  test(`a held ${kind} key does not edit the incoming configuration`, async ({ page }) => {
+    await watchWrites(page);
+    await openEditor(page, A);
+    if (kind !== 'camera') await editPanel(page);
+    const control =
+      kind === 'number'
+        ? page.getByRole('spinbutton', { name: 'Particles per ring value', exact: true })
+        : page.locator(kind === 'camera' ? '#canvas' : '#numPointsControl');
+    const key = kind === 'camera' ? 'ArrowRight' : 'ArrowUp';
+
+    await control.focus();
+    await page.keyboard.down(key);
+    await navigate(page, C + '&yaw=45');
+    await expect(summary(page)).toContainText('Static · 4 rings · 30 particles');
+    await expect(control).toBeFocused();
+    const saved = await writes(page);
+
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    if (kind === 'camera') await expect(page.locator('#cameraSummary')).toContainText('Yaw 45°');
+    else await expect(control).toHaveValue('30');
+    await expect(page).toHaveURL((url) => url.hash === C + '&yaw=45');
+    expect(await writes(page)).toBe(saved);
+
+    // A new keystroke still edits the newly opened composition.
+    await control.press(key);
+    if (kind === 'camera') await expect(page.locator('#cameraSummary')).toContainText('Yaw 52°');
+    else await expect(control).toHaveValue('31');
+  });
+}
+
 test('leaves old share and PNG callbacks behind across navigation', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'share', { value: undefined });

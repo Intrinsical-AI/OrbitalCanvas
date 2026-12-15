@@ -29,6 +29,7 @@ export class App {
     this.abort = new AbortController();
     this.preferences = readPreferences();
     this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.pressedKeys = new Set();
     this.documentHash = location.hash;
     const boot = this.loadComposition(this.documentHash);
     this.editor = new Editor(boot.document);
@@ -134,6 +135,7 @@ export class App {
     const input = e.controlsPanel.contains(focused) && focused.matches('input');
     if (input) focused.blur();
     this.finishEdit();
+    this.pressedKeys.clear();
     this.documentHash = location.hash;
     this.sharing.clear();
     this.capture.invalidatePng();
@@ -149,7 +151,12 @@ export class App {
     this.flushArtwork();
     this.paintHistory();
     this.describeCamera();
-    if (focused && focused !== this.doc.body && this.doc.activeElement === this.doc.body) {
+    const active = this.doc.activeElement;
+    if (
+      focused &&
+      focused !== this.doc.body &&
+      (active === this.doc.body || active?.matches(':disabled') || !active?.getClientRects().length)
+    ) {
       const target =
         input && !focused.disabled && focused.getClientRects().length ? focused : e.canvas;
       target.focus({ preventScroll: true });
@@ -571,7 +578,20 @@ export class App {
     });
     this.on(window, 'hashchange', () => this.followHash());
     this.on(window, 'pagehide', () => this.finishEdit());
+    this.on(window, 'blur', () => this.pressedKeys.clear());
     this.on(this.doc, 'visibilitychange', () => this.visibilityChanged());
+    this.on(this.doc, 'keyup', ({ code }) => this.pressedKeys.delete(code), { capture: true });
+    this.on(
+      this.doc,
+      'keydown',
+      (event) => {
+        if (!event.code || event.isComposing) return;
+        // Check before the range and number inputs can apply native autorepeat.
+        if (!event.repeat) this.pressedKeys.add(event.code);
+        else if (!this.pressedKeys.has(event.code)) event.preventDefault();
+      },
+      { capture: true }
+    );
     this.on(this.doc, 'keydown', (event) => handleKeydown(this, event));
   }
   visibilityChanged() {
