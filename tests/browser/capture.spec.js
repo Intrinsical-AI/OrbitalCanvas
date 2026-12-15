@@ -92,7 +92,7 @@ async function receipt(download, spec, testInfo, label) {
     { encoding: 'utf8', timeout: 120000 }
   );
   const result = JSON.parse(stdout);
-  if (stderr.trim()) console.warn('ffprobe diagnostics:', stderr.trim());
+  expect(stderr.trim(), 'ffprobe decoding errors').toBe('');
   await testInfo.attach(label + '-ffprobe', {
     body: JSON.stringify(result, null, 2),
     contentType: 'application/json',
@@ -112,6 +112,45 @@ async function receipt(download, spec, testInfo, label) {
     expect(['yuv420p', 'yuvj420p']).toContain(stream.pix_fmt);
   } else
     expect(extension === 'mp4' ? ['h264', 'av1'] : ['vp9', 'vp8']).toContain(stream.codec_name);
+  if (extension === 'mp4') {
+    await probeFile(
+      'ffmpeg',
+      [
+        '-v',
+        'error',
+        '-xerror',
+        '-err_detect',
+        'explode',
+        '-i',
+        file,
+        '-map',
+        '0:v:0',
+        '-f',
+        'null',
+        '-',
+      ],
+      { timeout: 30000 }
+    );
+    if (stream.codec_name === 'h264')
+      await probeFile(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-xerror',
+          '-i',
+          file,
+          '-c:v',
+          'copy',
+          '-bsf:v',
+          'trace_headers',
+          '-f',
+          'null',
+          '-',
+        ],
+        { timeout: 30000 }
+      );
+  }
 
   console.log(
     `${label}: ${stream.codec_name} ${stream.width}×${stream.height} ${stream.nb_read_frames} frames at ${num / den} FPS (${duration} s)`

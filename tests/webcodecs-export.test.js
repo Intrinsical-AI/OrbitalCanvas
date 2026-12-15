@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   tracks: [],
   emit: true,
   notify: null,
+  metadata: null,
   buffer: new ArrayBuffer(1),
 }));
 vi.mock('mediabunny', () => ({
@@ -30,7 +31,7 @@ vi.mock('mediabunny', () => ({
       if (!mocks.accept(this.options.codec, this.options.fullCodecString))
         throw new Error('Unsupported encoder');
       await mocks.add(...args);
-      if (mocks.emit) this.options.onEncodedPacket({ data: { byteLength: 1 } });
+      if (mocks.emit) this.options.onEncodedPacket({ data: { byteLength: 1 } }, mocks.metadata?.());
     }
   },
   Output: class {
@@ -83,6 +84,7 @@ beforeEach(() => {
   mocks.accept.mockReset().mockReturnValue(true);
   mocks.sources.length = mocks.tracks.length = 0;
   mocks.emit = true;
+  mocks.metadata = null;
   mocks.buffer = new ArrayBuffer(1);
 });
 afterEach(() => vi.restoreAllMocks());
@@ -123,6 +125,45 @@ it('selects a working constrained baseline profile and reuses its exact encoder 
 it('stops probing as soon as Main works', async () => {
   expect((await select()).codec).toBe('avc');
   expect(strings()).toEqual(['avc1.4d0028']);
+});
+
+it('repairs metadata in the probe and the final output before the muxer sees it', async () => {
+  const original =
+    '014d401e0301001867674d401eeca0e857dd420000030002003d09001e2c5b2c0100056868ebecb2';
+  const fixed = '014d401effe10017674d401eeca0e857dd420000030002003d09001e2c5b2c01000468ebecb2';
+  const configs = [];
+  mocks.metadata = () => {
+    const config = { description: Buffer.from(original, 'hex') };
+    configs.push(config);
+    return { decoderConfig: config };
+  };
+  const encoding = await select();
+  await encode(input(encoding, { fps: 30, duration: 1 }));
+  expect(configs).toHaveLength(31);
+  expect(configs.map(({ description }) => Buffer.from(description).toString('hex'))).toEqual(
+    Array(31).fill(fixed)
+  );
+});
+
+it('rejects invalid H.264 metadata without changing the configured fallback policy', async () => {
+  mocks.metadata = () => ({ decoderConfig: { description: Uint8Array.of(1) } });
+  const failure = vi.fn();
+  expect(await select({}, failure)).toBeNull();
+  expect(mocks.cancel).toHaveBeenCalledTimes(3);
+  expect(mocks.finalize).not.toHaveBeenCalled();
+  expect(failure).toHaveBeenCalledWith(
+    expect.objectContaining({ reason: expect.stringContaining('invalid H.264 configuration') })
+  );
+  expect((await select({ format: 'auto' })).codec).toBe('av1');
+});
+
+it('rejects invalid metadata emitted during finalization', async () => {
+  const encoding = await select();
+  mocks.finalize.mockImplementation(async () =>
+    mocks.notify({ data: { byteLength: 1 } }, { decoderConfig: { description: Uint8Array.of(1) } })
+  );
+  await expect(encode(input(encoding))).rejects.toThrow('invalid H.264 configuration');
+  expect(mocks.cancel).toHaveBeenCalledOnce();
 });
 it('reports finalized probes without encoded packets', async () => {
   mocks.emit = false;

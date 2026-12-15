@@ -1,5 +1,6 @@
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat } from 'mediabunny';
 import { FILE_LIMIT, PAYLOAD_LIMIT } from './spec.js';
+import { normalizeAvcDescription } from './avc.js';
 
 /**
  * WebCodecs export, isolated in its own module.
@@ -155,8 +156,26 @@ export async function selectEncoding(canvas, { fps, format }, onProbeFailure) {
 function createOutput(canvas, { codec, options }, onEncodedPacket) {
   const target = new BufferTarget();
   const output = new Output({ format: CONTAINER[codec].format(), target });
-  const source = new CanvasSource(canvas, { codec, ...options, onEncodedPacket });
-  return { output, target, source };
+  const job = { output, target, source: null, metadataError: null };
+  job.source = new CanvasSource(canvas, {
+    codec,
+    ...options,
+    onEncodedPacket(packet, metadata) {
+      const config = metadata?.decoderConfig;
+      if (codec === 'avc' && config?.description !== undefined) {
+        try {
+          // Mediabunny passes this metadata to the muxer after the callback returns.
+          const fixed = normalizeAvcDescription(config.description);
+          if (fixed !== config.description) config.description = fixed;
+        } catch (error) {
+          // The native encoder callback runs outside the add/finalize promise.
+          job.metadataError ??= error;
+        }
+      }
+      onEncodedPacket(packet);
+    },
+  });
+  return job;
 }
 
 async function cancelOutput(output) {
@@ -173,21 +192,25 @@ async function cancelOutput(output) {
  * @returns {Promise<string|null>} Null on success, otherwise why the probe failed.
  */
 async function probeFrame(canvas, encoding, fps) {
-  let output;
+  let job;
   let packets = 0;
   try {
-    const job = createOutput(canvas, encoding, () => {
+    job = createOutput(canvas, encoding, () => {
       packets++;
     });
-    output = job.output;
-    output.addVideoTrack(job.source, { frameRate: fps });
+    const { output, source } = job;
+    output.addVideoTrack(source, { frameRate: fps });
     await output.start();
-    await job.source.add(0, 1 / fps);
+    await source.add(0, 1 / fps);
+    if (job.metadataError) throw job.metadataError;
     await output.finalize();
+    if (job.metadataError) throw job.metadataError;
     return packets > 0 ? null : 'The encoder produced no output for a test frame.';
   } catch (error) {
-    await cancelOutput(output);
-    return String(error?.message || error || 'Unknown encoder error.');
+    await cancelOutput(job?.output);
+    return String(
+      job?.metadataError?.message || error?.message || error || 'Unknown encoder error.'
+    );
   }
 }
 
@@ -203,13 +226,14 @@ export async function encode({
 }) {
   let payloadBytes = 0;
   let sizeError = null;
-  const { output, target, source } = createOutput(canvas, encoding, (packet) => {
+  const job = createOutput(canvas, encoding, (packet) => {
     payloadBytes += packet.data.byteLength;
     if (payloadBytes > PAYLOAD_LIMIT)
       sizeError = new Error(
         'Capture exceeded the 60 MiB limit. Reduce duration, FPS or resolution.'
       );
   });
+  const { output, target, source } = job;
   const totalFrames = duration * fps;
   const dt = 1 / fps;
   try {
@@ -219,15 +243,17 @@ export async function encode({
       renderFrame(frame === 0 ? 0 : dt);
       // Awaiting provides backpressure from the encoder and writer.
       await source.add(frame * dt, dt);
+      if (job.metadataError) throw job.metadataError;
       if (sizeError) throw sizeError;
       onProgress((frame + 1) / totalFrames);
     }
     onPhase('finalizing');
     await output.finalize();
+    if (job.metadataError) throw job.metadataError;
     if (sizeError) throw sizeError;
   } catch (error) {
     await cancelOutput(output);
-    throw error;
+    throw job.metadataError ?? error;
   }
   if (!target.buffer?.byteLength) throw new Error('Capture produced no video data.');
   if (target.buffer.byteLength > FILE_LIMIT)
