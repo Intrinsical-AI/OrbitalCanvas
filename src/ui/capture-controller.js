@@ -88,6 +88,7 @@ export class CaptureController {
     const e = this.el;
     if (e.captureDialog.open) return;
     this.session = { document, png: copyCanvas(canvas), wasRunning };
+    this.pngRequest = null;
     try {
       const saved = this.preferences.capture;
       e.resolutionInput.value = saved.resolution;
@@ -275,7 +276,6 @@ export class CaptureController {
     canvas.style.aspectRatio = '';
   }
   release() {
-    this.pngRequest = null;
     this.session = null;
     this.spec = null;
     this.releasePreview();

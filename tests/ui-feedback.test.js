@@ -354,6 +354,25 @@ it.each(['video output', 'new capture session', 'a more recent PNG request'])(
   }
 );
 
+it('reports a delayed PNG error in the editor after closing Capture', () => {
+  const capture = Object.assign(Object.create(CaptureController.prototype), {
+    el: {
+      captureDialog: { open: false },
+      capturePreview: { style: {} },
+    },
+    session: { wasRunning: true },
+    callbacks: { close: vi.fn(), status: vi.fn() },
+  });
+  const canvas = { toBlob: vi.fn() };
+  capture.savePng(canvas);
+  capture.finishSession();
+  canvas.toBlob.mock.calls[0][0](null);
+  expect(capture.callbacks.close).toHaveBeenCalledWith(true);
+  expect(capture.callbacks.status).toHaveBeenCalledWith('PNG could not be created. Try again.', {
+    transient: false,
+  });
+});
+
 it('keeps the storage warning independent of action feedback until persistence recovers', () => {
   vi.useFakeTimers();
   const app = setup();
