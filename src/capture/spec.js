@@ -46,7 +46,7 @@ export function recommendedDuration(size, fps) {
   );
 }
 
-function validDuration(duration, fps) {
+export function validDuration(duration, fps) {
   return Number.isSafeInteger(duration) && duration > 0 && Number.isSafeInteger(duration * fps);
 }
 

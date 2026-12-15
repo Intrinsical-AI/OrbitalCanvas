@@ -21,6 +21,8 @@
   --edge-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   --edge-left: calc(16px + env(safe-area-inset-left, 0px));
   --edge-right: calc(16px + env(safe-area-inset-right, 0px));
+  --gap: 12px;
+  --panel-width: 340px;
   color-scheme: dark;
   --ink: #fff;
   --void: #000;
@@ -110,6 +112,17 @@ button:disabled {
   cursor: default;
   opacity: 0.45;
 }
+.icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin-inline: auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 button[aria-pressed='true'],
 button[aria-selected='true'],
 .preset-card[aria-current='true'],
@@ -123,6 +136,16 @@ button[aria-expanded='true'] {
   background: var(--ink);
   border-color: var(--ink);
   box-shadow: none;
+}
+/* Press feedback for touch, where hover never fires. */
+button:not(:disabled):active,
+.menu summary:active,
+.control-group summary:active {
+  background: var(--line);
+}
+.segmented button[aria-pressed='true']:active,
+.button--primary:not(:disabled):active {
+  background: var(--muted);
 }
 button:focus-visible,
 summary:focus-visible,
@@ -157,7 +180,7 @@ h2 {
   height: 100dvh;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 12px;
+  gap: var(--gap);
   padding: var(--edge-top) var(--edge-right) var(--edge-bottom) var(--edge-left);
 }
 body[data-panel='hidden'] .workspace {
@@ -175,7 +198,7 @@ body[data-panel='hidden'] .workspace {
 .stage:has(.panel:not([hidden])) {
   grid-template-areas: 'artwork' 'panel';
   grid-template-rows: minmax(0, 1fr) min(75%, max(240px, 45%));
-  gap: 12px;
+  gap: var(--gap);
 }
 .stage:has(.panel.is-expanded:not([hidden])) {
   grid-template-rows: minmax(0, 1fr) 75%;
@@ -193,6 +216,9 @@ body[data-panel='hidden'] .workspace {
   height: 100%;
   touch-action: none;
   cursor: grab;
+}
+#canvas:active {
+  cursor: grabbing;
 }
 #canvas[data-view='2d'] {
   cursor: default;
@@ -256,6 +282,10 @@ body[data-panel='hidden'] .workspace {
 .menu summary::-webkit-details-marker {
   display: none;
 }
+.menu[open] > summary {
+  border-color: var(--ink);
+  box-shadow: inset 0 -2px var(--ink);
+}
 .menu__body {
   position: absolute;
   top: 52px;
@@ -270,9 +300,29 @@ body[data-panel='hidden'] .workspace {
   max-height: calc(100dvh - var(--edge-top) - var(--edge-bottom) - 52px);
   overflow-y: auto;
 }
+.menu__group {
+  display: grid;
+  gap: 6px;
+}
+.menu__group:not(:last-child) {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
 .menu__body button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   text-align: left;
   border-color: transparent;
+}
+.menu kbd {
+  font: 11px var(--mono);
+  color: var(--muted);
+}
+/* Hints only where a keyboard is likely and character shortcuts are enabled. */
+body:has(#shortcutsEnabled:not(:checked)) .menu kbd {
+  display: none;
 }
 .mobile-action {
   display: none;
@@ -324,11 +374,30 @@ body[data-panel='hidden'] .workspace {
 #shareLink {
   font: 12px var(--mono);
 }
+/* Over the bare artwork, keep only transient feedback (e.g. Variation, PNG saved). */
+body[data-panel='hidden'] .messages {
+  top: var(--edge-top);
+  bottom: auto;
+  left: var(--edge-left);
+}
+body[data-panel='hidden'] .messages > :not(#statusLine) {
+  display: none;
+}
 #showUiButton {
   position: fixed;
   right: var(--edge-right);
   bottom: var(--edge-bottom);
   z-index: 10;
+  transition: opacity 0.6s;
+}
+#showUiButton[data-idle]:not(:hover):not(:focus-visible) {
+  opacity: 0.2;
+}
+@media (hover: none) {
+  .key-hint,
+  .menu kbd {
+    display: none;
+  }
 }
 .panel {
   grid-area: panel;
@@ -518,12 +587,16 @@ input[type='checkbox']:checked {
   padding: 16px 0;
   border-bottom: 1px solid var(--line);
 }
+.essentials + .eyebrow {
+  margin: 24px 0 0;
+}
 .control-group summary {
   min-height: 44px;
   display: list-item;
   align-content: center;
   padding: 10px 4px;
-  font-size: 13px;
+  font-size: 15px;
+  font-weight: 500;
 }
 .control-group > button {
   margin: 8px 0;
@@ -643,25 +716,40 @@ progress {
   justify-content: space-between;
   font-size: 11px;
 }
-@media (min-width: 1024px), (min-width: 720px) and (max-height: 500px) {
+@media (min-width: 720px) {
+  /* The bottom bar holds history on wider layouts; one copy is enough. */
+  .panel__head [data-action='undo'],
+  .panel__head [data-action='redo'] {
+    display: none;
+  }
+  /* Play and Pause share one width so the centred bar does not shift. */
+  #playButton {
+    min-width: 5em;
+  }
+}
+@media (min-width: 1024px), (min-width: 720px) and (orientation: landscape) {
   .stage:has(.panel:not([hidden])),
   .stage:has(.panel.is-expanded:not([hidden])) {
     grid-template-areas: 'panel artwork';
-    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-columns: var(--panel-width) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
   }
   #expandButton {
     display: none;
   }
 }
+@media (min-width: 1024px) {
+  /* Centre the bar on the artwork column, which shares its axis with the composition. */
+  .workspace:has(.panel:not([hidden])) > .bottom-bar {
+    margin-left: calc(var(--panel-width) + var(--gap));
+    max-width: calc(100% - var(--panel-width) - var(--gap));
+  }
+}
 @media (min-width: 720px) and (max-height: 500px) {
   :root {
     --edge-top: calc(6px + env(safe-area-inset-top, 0px));
     --edge-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
-  }
-  .workspace,
-  .stage:has(.panel:not([hidden])) {
-    gap: 6px;
+    --gap: 6px;
   }
   .bottom-bar {
     padding-block: 4px;
@@ -732,7 +820,7 @@ progress {
     display: none;
   }
   .mobile-action {
-    display: block;
+    display: grid;
   }
   .panel__head {
     padding: 6px;

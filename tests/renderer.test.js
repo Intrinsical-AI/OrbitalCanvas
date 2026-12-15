@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { Scene } from '../src/core/scene.js';
 import { Camera, orbitPatch } from '../src/view/camera.js';
 import { defaultDocument, validateDocument } from '../src/model/document.js';
+import { Artwork, PALETTES } from '../src/view/artwork.js';
 import { createProjector } from '../src/view/projectors.js';
 import { Renderer } from '../src/view/renderer.js';
 
-const THEME = { background: '#000000', foreground: '#ffffff', trailAlpha: 0.1 };
+const THEME = PALETTES.dark;
 
 /**
  * Minimal recording stand-in for `CanvasRenderingContext2D`.
@@ -20,10 +21,10 @@ function fakeContext() {
     arc: [],
     fill: 0,
     stroke: 0,
-    fillRect: 0,
     fillRectAlpha: [],
     fillRectComposite: [],
     fillRectArgs: [],
+    transforms: [],
     clearRect: 0,
     fillStyle: [],
     strokeStyle: [],
@@ -35,14 +36,15 @@ function fakeContext() {
     save() {},
     restore() {},
     beginPath() {},
-    setTransform() {},
+    setTransform(...args) {
+      calls.transforms.push(args);
+    },
     translate() {},
     scale() {},
     clearRect() {
       calls.clearRect += 1;
     },
     fillRect(...args) {
-      calls.fillRect += 1;
       calls.fillRectAlpha.push(state.globalAlpha);
       calls.fillRectComposite.push(state.composite);
       calls.fillRectArgs.push(args);
@@ -111,9 +113,16 @@ function renderOnce(sceneOptions, view = '3d') {
 }
 
 describe('Renderer', () => {
-  it('draws the trail fill exactly once per frame', () => {
-    const { ctx } = renderOnce({ ringCount: 2, numPoints: 8 });
-    expect(ctx.calls.fillRect).toBe(1);
+  it('fades the entire backing store once at fractional DPR when time advances', () => {
+    const ctx = fakeContext();
+    const artwork = new Artwork(defaultDocument(), ctx, { width: 533, height: 400, dpr: 1.5 });
+
+    artwork.paint(0);
+    expect(ctx.calls.fillRectArgs).toEqual([]);
+
+    artwork.paint(1 / 60);
+    expect(ctx.calls.transforms).toEqual([[1, 0, 0, 1, 0, 0]]);
+    expect(ctx.calls.fillRectArgs).toEqual([[0, 0, 800, 600]]);
   });
 
   it('emits finite coordinates for every particle and chord', () => {
@@ -202,6 +211,25 @@ describe('Renderer', () => {
     expect(ctx.calls.lineTo).toHaveLength(20);
   });
 
+  it('draws only current particles and chords after a dense frame and a projection switch', () => {
+    const ctx = fakeContext();
+    const renderer = new Renderer(ctx, viewport);
+    const dense = makeScene({ spawnMode: 'static', ringCount: 18, numPoints: 240, shape: 'disc' });
+    const small = makeScene({ spawnMode: 'static', ringCount: 1, numPoints: 6, shape: 'disc' });
+    const flat = createProjector('2d', cameraFor());
+    const perspective = createProjector('3d', cameraFor());
+    renderer.render(dense, flat, dense.parameters, THEME);
+    renderer.render(dense, perspective, dense.parameters, THEME);
+
+    for (const projector of [flat, perspective]) {
+      Object.assign(ctx.calls, fakeContext().calls);
+      renderer.render(small, projector, small.parameters, THEME);
+      const fresh = fakeContext();
+      new Renderer(fresh, viewport).render(small, projector, small.parameters, THEME);
+      expect(ctx.calls).toEqual(fresh.calls);
+    }
+  });
+
   it('keeps chord endpoints in scene order across projections and camera movement', () => {
     const scene = makeScene({ spawnMode: 'static', ringCount: 3, numPoints: 8, shape: 'disc' });
     const camera = cameraFor();
@@ -252,14 +280,30 @@ describe('Renderer', () => {
     expect(ctx.calls.fill).toBeLessThanOrEqual(16);
   });
 
-  it('paints clear() opaquely in the given background, never with clearRect', () => {
+  it('uses the opaque theme background for a cleared frame', () => {
     // On an `alpha: false` canvas clearRect yields opaque black, wrong for the light theme.
     const ctx = fakeContext();
-    new Renderer(ctx, viewport).clear('#ffffff');
+    new Artwork(defaultDocument('light'), ctx, viewport).paint(0, true);
     expect(ctx.calls.clearRect).toBe(0);
-    expect(ctx.calls.fillStyle).toEqual(['#ffffff']);
+    expect(ctx.calls.fillStyle[0]).toBe('#ffffff');
     expect(ctx.calls.fillRectAlpha).toEqual([1]);
     expect(ctx.calls.fillRectArgs).toEqual([[0, 0, 800, 600]]);
+  });
+
+  it('fills a cleared artwork frame once and keeps the trail sweep on time', () => {
+    const doc = defaultDocument('light');
+    Object.assign(doc.parameters, { maxRings: 1, numPoints: 3, shape: 'disc' });
+    const ctx = fakeContext();
+    const artwork = new Artwork(doc, ctx, viewport);
+
+    artwork.paint(0, true);
+    artwork.paint(0.1, true);
+    expect(ctx.calls.fillRectAlpha).toEqual([1, 1]);
+
+    for (let frame = 0; frame < 3; frame++) artwork.paint(0.1);
+    expect(ctx.calls.fillRectComposite).not.toContain('lighter');
+    artwork.paint(0.1);
+    expect(ctx.calls.fillRectComposite.slice(-2)).toEqual(['source-over', 'lighter']);
   });
 
   it.each([24, 30, 60, 120])('halves trail luminance after one half-life at %i FPS', (fps) => {
@@ -286,7 +330,7 @@ describe('Renderer', () => {
     const ctx = fakeContext();
     const renderer = new Renderer(ctx, viewport);
     for (let frame = 0; frame < 60; frame++) {
-      renderer.render(scene, projector, scene.parameters, THEME, 1 / 60);
+      renderer.render(scene, projector, scene.parameters, PALETTES.light, 1 / 60);
     }
     const additive = ctx.calls.fillRectComposite
       .map((mode, k) => [mode, ctx.calls.fillRectAlpha[k]])
@@ -298,6 +342,20 @@ describe('Renderer', () => {
     expect(ctx.calls.fillRectAlpha.filter((a) => a > 0 && a < 1 && a !== 10 / 255)).toHaveLength(
       60
     );
+  });
+
+  it.each([
+    ['dark', 0.12],
+    ['light', 0],
+  ])('skips the additive sweep for %s artwork with a half-life of %s', (appearance, halfLife) => {
+    const doc = defaultDocument(appearance);
+    Object.assign(doc.parameters, { maxRings: 1, numPoints: 3, trailHalfLife: halfLife });
+    const ctx = fakeContext();
+    const artwork = new Artwork(doc, ctx, viewport);
+
+    artwork.paint(0, true);
+    for (let frame = 0; frame < 60; frame++) artwork.paint(1 / 60);
+    expect(ctx.calls.fillRectComposite).not.toContain('lighter');
   });
 
   it('keeps chord identities stable across a spawn within one chord period', () => {
@@ -377,7 +435,6 @@ describe('Renderer', () => {
       {
         background: '#ffffff',
         foreground: '#000000',
-        trailAlpha: 0.1,
       }
     );
     expect(ctx.calls.strokeStyle).toContain('#000000');
@@ -437,5 +494,28 @@ describe('Renderer', () => {
     );
     const radii = ctx.calls.arc.map(([, , r]) => r);
     expect(Math.max(...radii)).toBeGreaterThan(Math.min(...radii));
+  });
+
+  it('scales the rotating sub-discs by vertex depth and the current particle radius', () => {
+    const scene = makeScene({ spawnMode: 'static', ringCount: 1, numPoints: 3 });
+    const ctx = fakeContext();
+    const renderer = new Renderer(ctx, viewport);
+    const projector = createProjector('2d', cameraFor());
+    const phi = (1 + Math.sqrt(5)) / 2;
+    for (const [time, size] of [
+      [0, 3],
+      [0.25, 3],
+      [0.25, 5],
+      [0, 5],
+    ]) {
+      scene.time = time;
+      ctx.calls.arc.length = 0;
+      renderer.render(scene, projector, { ...scene.parameters, size }, THEME);
+      // The first vertex is the normalized vector (-1, phi, 0), rotated about Y then X.
+      const z =
+        (phi * Math.sin(time * 0.6) + Math.sin(time * 0.8) * Math.cos(time * 0.6)) /
+        Math.hypot(1, phi);
+      expect(ctx.calls.arc[0][2]).toBeCloseTo(size * (0.7 + 0.28 * z), 12);
+    }
   });
 });

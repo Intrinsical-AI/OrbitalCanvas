@@ -1,5 +1,5 @@
 import {
-  inspectorAction,
+  historyAction,
   test,
   INTERACTION_LINK,
   expect,
@@ -53,7 +53,7 @@ test('no-op and cancelled gestures preserve the link; effective commits persist 
   const field = page.getByRole('spinbutton', { name: 'Particle size value', exact: true });
   await field.focus();
   await page.keyboard.press('Control+y');
-  await expect(inspectorAction(page, 'Redo')).toBeEnabled();
+  await expect(historyAction(page, 'Redo')).toBeEnabled();
   expect(await writes(page)).toBe(2);
   await page.locator('#canvas').focus();
   await page.keyboard.press('Control+y');
@@ -96,7 +96,7 @@ test('slider keyboard gestures group repeats; pending edits abandon redo', async
   await page.keyboard.down('ArrowRight');
   await page.keyboard.press('Control+Shift+z');
   await page.keyboard.up('ArrowRight');
-  await expect(inspectorAction(page, 'Redo')).toBeDisabled();
+  await expect(historyAction(page, 'Redo')).toBeDisabled();
   expect((await storedDocument(page)).parameters.size).toBeGreaterThan(3);
 });
 
@@ -109,9 +109,12 @@ test('Safe clamping is one reversible edit without losing Experimental ranges', 
   );
   await expect(page.locator('#budgetNotice')).toBeVisible();
   await editPanel(page);
+  const points = page.getByRole('spinbutton', { name: 'Particles per ring value' });
+  await expect(points).toHaveAttribute('max', '240');
   await page.locator('#sceneSettings summary').click();
   await page.locator('#rangeSelect').selectOption('safe');
   await expect(page.locator('#numPointsControl')).toHaveValue('128');
+  await expect(points).toHaveAttribute('max', '128');
   expect((await storedDocument(page)).parameters).toMatchObject({
     numPoints: 128,
     maxRings: 25,
@@ -120,6 +123,8 @@ test('Safe clamping is one reversible edit without losing Experimental ranges', 
   await expect(page.locator('#budgetNotice')).toHaveText('');
   await undo(page);
   await expect(page.locator('#rangeSelect')).toHaveValue('experimental');
+  await expect(page.locator('#numPointsControl')).toHaveValue('240');
+  await expect(points).toHaveAttribute('max', '240');
   expect((await storedDocument(page)).parameters).toMatchObject({
     numPoints: 240,
     maxRings: 48,
@@ -127,6 +132,7 @@ test('Safe clamping is one reversible edit without losing Experimental ranges', 
   });
   await redo(page);
   await expect(page.locator('#rangeSelect')).toHaveValue('safe');
+  await expect(points).toHaveAttribute('max', '128');
 });
 
 test('presets keep the inventory, restore lifecycle and reapply without artificial history', async ({
@@ -207,7 +213,7 @@ test('numeric fields snap, clamp and recover from blank input; Auto colour remai
   await expect(size).toHaveValue('7');
   await page
     .locator('.control-group')
-    .filter({ has: page.getByText('Style · Advanced', { exact: true }) })
+    .filter({ has: page.getByText('Style', { exact: true }) })
     .locator('summary')
     .click();
   await expect(page.getByRole('group', { name: 'Particle shape' })).toBeVisible();
@@ -218,8 +224,12 @@ test('numeric fields snap, clamp and recover from blank input; Auto colour remai
     field.dispatchEvent(new Event('change', { bubbles: true }));
   });
   expect((await storedDocument(page)).parameters.color).toBe('#123456');
+  const contrast = page.locator('#colorContrastNote');
+  await expect(contrast).toHaveText('Low contrast against the dark background · 1.7:1');
+  await expect(page.locator('#colorControl')).toHaveAccessibleDescription(/Low contrast/);
   await page.locator('[data-auto-color]').click();
   expect((await storedDocument(page)).parameters.color).toBe('auto');
+  await expect(contrast).toBeHidden();
   await page.locator('#resetButton').click();
   await expect(page.locator('#sizeControl')).toHaveValue('3');
 });
@@ -274,10 +284,10 @@ test('an unchanged group reset preserves its shared link and creates no edit', a
   await watchWrites(page);
   await openEditor(page, hash);
   await editPanel(page);
-  await page.getByText('Form · Advanced', { exact: true }).click();
+  await page.getByText('Form', { exact: true }).click();
   await page.getByRole('button', { name: 'Reset Form', exact: true }).click();
   await expect(page.locator('#statusLine')).toHaveText('Form already at defaults');
-  await expect(inspectorAction(page, 'Undo')).toBeDisabled();
+  await expect(historyAction(page, 'Undo')).toBeDisabled();
   expect(await writes(page)).toBe(0);
   expect(new URL(page.url()).hash).toBe(hash);
   await expect(page.locator('#numPointsControl')).toHaveValue('12');
@@ -293,7 +303,7 @@ test('group resets affect only applicable enabled advanced controls in one trans
   );
   await editPanel(page);
   await expect(page.locator('#chordSettingsHint')).toBeVisible();
-  await page.getByText('Form · Advanced', { exact: true }).click();
+  await page.getByText('Form', { exact: true }).click();
   const resetForm = page.getByRole('button', { name: 'Reset Form', exact: true });
   await resetForm.click();
   await expect(page.locator('#statusLine')).toHaveText('Form reset');
@@ -309,7 +319,7 @@ test('group resets affect only applicable enabled advanced controls in one trans
   await resetForm.click();
   expect(await writes(page)).toBe(1);
   await undo(page);
-  await expect(inspectorAction(page, 'Undo')).toBeDisabled();
+  await expect(historyAction(page, 'Undo')).toBeDisabled();
   expect((await storedDocument(page)).parameters).toMatchObject({
     innerRatio: 0.3,
     ringSpacing: 0.12,
@@ -319,17 +329,16 @@ test('group resets affect only applicable enabled advanced controls in one trans
   await expect(page.locator('#statusLine')).toHaveText('Undid Form reset');
   await redo(page);
 
-  await page.getByText('Motion · Advanced', { exact: true }).click();
+  await page.getByText('Motion', { exact: true }).click();
   await expect(page.locator('#edgeFrequencyControl')).toBeDisabled();
   await expect(page.locator('#edgeFrequencyControl')).toHaveAttribute(
     'aria-describedby',
     'chordSettingsHint'
   );
-  await expect(page.getByRole('spinbutton', { name: 'Chord change rate value' })).toHaveAttribute(
-    'aria-describedby',
-    'edgeFrequencyUnit chordSettingsHint'
-  );
-  await expect(page.getByRole('button', { name: 'Reset Chord change rate' })).toBeDisabled();
+  await expect(
+    page.getByRole('spinbutton', { name: 'Chord change interval value' })
+  ).toHaveAttribute('aria-describedby', 'edgeFrequencyUnit chordSettingsHint');
+  await expect(page.getByRole('button', { name: 'Reset Chord change interval' })).toBeDisabled();
   await page.getByRole('button', { name: 'Reset Motion', exact: true }).click();
   expect((await storedDocument(page)).parameters).toMatchObject({
     speed: 2,
@@ -337,7 +346,7 @@ test('group resets affect only applicable enabled advanced controls in one trans
     circleInterval: 0.8,
     edgeFrequency: 1700,
   });
-  await page.getByText('Style · Advanced', { exact: true }).click();
+  await page.getByText('Style', { exact: true }).click();
   for (const name of ['Chord width', 'Chromatic chords']) {
     await expect(page.getByRole('button', { name: 'Reset ' + name })).toBeDisabled();
   }
@@ -361,10 +370,9 @@ test('group resets affect only applicable enabled advanced controls in one trans
   await expect(page.locator('#chordSettingsHint')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Reset Chord width' })).toBeEnabled();
   expect(await page.locator('#edgeFrequencyControl').getAttribute('aria-describedby')).toBeNull();
-  await expect(page.getByRole('spinbutton', { name: 'Chord change rate value' })).toHaveAttribute(
-    'aria-describedby',
-    'edgeFrequencyUnit'
-  );
+  await expect(
+    page.getByRole('spinbutton', { name: 'Chord change interval value' })
+  ).toHaveAttribute('aria-describedby', 'edgeFrequencyUnit');
 });
 
 test('undo restores visible focus when a dependent chord control becomes disabled', async ({
@@ -373,7 +381,7 @@ test('undo restores visible focus when a dependent chord control becomes disable
   await openEditor(page, '#v=2&chordAlpha=0&orbit=0');
   await editPanel(page);
   await numeric(page, 'Chord opacity', 0.14);
-  await page.getByText('Style · Advanced', { exact: true }).click();
+  await page.getByText('Style', { exact: true }).click();
   const dependent = page.locator('#lineWidthControl');
   await expect(dependent).toBeEnabled();
   await dependent.focus();
@@ -473,7 +481,7 @@ test('recenter commands are no-ops in 2D and work again in 3D', async ({ page })
   await canvas.dblclick();
   await canvas.focus();
   await page.keyboard.press('0');
-  await expect(inspectorAction(page, 'Undo')).toBeDisabled();
+  await expect(historyAction(page, 'Undo')).toBeDisabled();
   expect(await writes(page)).toBe(0);
   expect(new URL(page.url()).hash).toBe(hash);
   await page.locator('#viewToggle [data-value="3d"]').click();
@@ -487,7 +495,7 @@ test('recenter commands are no-ops in 2D and work again in 3D', async ({ page })
   expect(await writes(page)).toBe(2);
 });
 
-test('share fallback stays selectable inside Capture and disappears after an edit', async ({
+test('share fallback stays selectable inside Capture and clears on edits or Hide UI', async ({
   page,
 }, testInfo) => {
   await selectableShare(page);
@@ -496,6 +504,14 @@ test('share fallback stays selectable inside Capture and disappears after an edi
   await expect(page.locator('#shareLink')).toBeVisible();
   await expect(page.locator('#statusLine')).toHaveText('Copy this configuration link');
   expect(new URL(await page.locator('#shareLink').inputValue()).hash).toContain('v=2');
+  const sharedHash = new URL(page.url()).hash;
+  await more(page, 'hideButton');
+  await expect(page.locator('#shareLink')).toBeHidden();
+  await expect(page.locator('#statusLine')).toBeEmpty();
+  expect(new URL(page.url()).hash).toBe(sharedHash);
+  await page.locator('#showUiButton').click();
+  await more(page, 'shareButton');
+  await expect(page.locator('#shareLink')).toBeVisible();
   await editPanel(page);
   await numeric(page, 'Particle size', 4);
   await expect(page.locator('#shareLink')).toBeHidden();

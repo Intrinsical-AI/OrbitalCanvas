@@ -51,12 +51,11 @@ export async function more(page, id) {
     await page.locator('#moreMenu summary').click();
   await page.locator('#' + id).click();
 }
-export const inspectorAction = (page, name) =>
-  page
-    .getByRole('complementary', { name: 'Composition inspector' })
-    .getByRole('button', { name, exact: true });
-export const undo = (page) => inspectorAction(page, 'Undo').click();
-export const redo = (page) => inspectorAction(page, 'Redo').click();
+// One visible copy per layout: the bottom bar from 720px, the inspector header below it.
+export const historyAction = (page, name) =>
+  page.locator(`[data-action="${name.toLowerCase()}"]:visible`);
+export const undo = (page) => historyAction(page, 'Undo').click();
+export const redo = (page) => historyAction(page, 'Redo').click();
 export async function selectableShare(page) {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'share', { value: undefined, configurable: true });

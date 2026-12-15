@@ -4,6 +4,7 @@ import {
   FPS_OPTIONS,
   captureSize,
   recommendedDuration,
+  validDuration,
   validateCaptureSpec,
 } from '../capture/spec.js';
 import { Artwork } from '../view/artwork.js';
@@ -50,8 +51,6 @@ export class CaptureController {
       value === 'screen' ? 'Screen' : RESOLUTIONS[value].join(' × ') + ' · ' + SIZE_LABELS[value]
     );
     fillOptions(el.fpsInput, FPS_OPTIONS, String);
-    el.durationInput.min = '1';
-    el.durationInput.step = '1';
     this.bind(on);
   }
   get exporting() {
@@ -59,12 +58,16 @@ export class CaptureController {
   }
   savePng(canvas) {
     const session = this.session;
+    const request = (this.pngRequest = Symbol());
+    const e = this.el;
     const report = (message, failed = false) => {
-      if (this.destroyed) return;
-      if (session && this.session === session && this.el.captureDialog.open) {
-        this.el.captureError.textContent = failed ? message : '';
-        this.el.exportStatus.textContent = failed ? '' : message;
-      } else this.callbacks.status(message, { transient: !failed });
+      if (this.destroyed || this.pngRequest !== request) return;
+      if (!e.captureDialog.open) {
+        this.callbacks.status(message, { transient: !failed });
+      } else if (session && this.session === session && e.captureType.value === 'png') {
+        setText(e.captureError, failed ? message : '');
+        setText(e.exportStatus, failed ? '' : message);
+      }
     };
     try {
       canvas.toBlob((blob) => {
@@ -85,6 +88,7 @@ export class CaptureController {
     const e = this.el;
     if (e.captureDialog.open) return;
     this.session = { document, png: copyCanvas(canvas), wasRunning };
+    this.pngRequest = null;
     try {
       const saved = this.preferences.capture;
       e.resolutionInput.value = saved.resolution;
@@ -109,29 +113,28 @@ export class CaptureController {
       fps: Number(e.fpsInput.value),
     };
   }
-  renderPreview(size, video) {
+  renderPreview(size, source) {
     const canvas = this.el.capturePreview;
-    canvas.style.aspectRatio = size.width + ' / ' + size.height;
+    setProperty(canvas.style, 'aspectRatio', size.width + ' / ' + size.height);
     const rect = canvas.getBoundingClientRect();
     const dpr = currentDpr();
     const scale = Math.min(1, (rect.width * dpr) / size.width, (rect.height * dpr) / size.height);
     const width = Math.max(1, Math.floor(size.width * scale));
     const height = Math.max(1, Math.floor(size.height * scale));
-    const kind = video ? 'video' : 'png';
-    if (canvas.width === width && canvas.height === height && this.previewKind === kind) return;
+    if (canvas.width === width && canvas.height === height && this.previewSource === source) return;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('Could not create the capture preview.');
-    if (video)
+    if (source === 'png') context.drawImage(this.session.png, 0, 0, width, height);
+    else
       new Artwork(structuredClone(this.session.document), context, { width, height, dpr: 1 }).paint(
         0,
         true
       );
-    else context.drawImage(this.session.png, 0, 0, width, height);
-    this.previewKind = kind;
   }
-  prepare() {
+  /** @param {'input' | 'change' | 'resize'} reason */
+  prepare(reason = 'change') {
     const e = this.el;
     const video = e.captureType.value === 'video';
     setProperty(e.videoSettings, 'hidden', !video);
@@ -139,9 +142,16 @@ export class CaptureController {
     this.spec = null;
     let validationError = '';
     let size = this.session.png;
+    let source = 'png';
     if (video) {
       const options = this.options();
-      size = captureSize(options.resolution, size);
+      source = options.resolution;
+      size = captureSize(source, size);
+      setProperty(
+        e.durationInput,
+        'ariaInvalid',
+        String(!validDuration(options.duration, options.fps))
+      );
       const recommended = recommendedDuration(size, options.fps);
       try {
         this.spec = validateCaptureSpec({ ...options, ...size });
@@ -153,7 +163,9 @@ export class CaptureController {
         `${size.width} × ${size.height} · recommended up to ${recommended} s at ${options.fps} FPS${options.duration > recommended ? ' · longer export may take time or reach the file limit' : ''}`
       );
       setText(e.capturePreviewNote, 'Reproducible restart · complete ring set · frame zero');
+      // A resize while typing must not commit an intermediate duration.
       if (
+        reason === 'change' &&
         this.spec &&
         Object.keys(options).some((key) => options[key] !== this.preferences.capture[key])
       ) {
@@ -164,14 +176,23 @@ export class CaptureController {
       setText(e.captureSummary, `${size.width} × ${size.height} · native PNG`);
       setText(e.capturePreviewNote, 'Exact current frame · includes accumulated trails');
     }
-    setText(e.captureError, validationError);
+    if (reason !== 'resize' || validationError || e.exportButton.disabled)
+      setText(e.captureError, validationError);
     setProperty(e.exportButton, 'disabled', video && !this.spec);
-    this.renderPreview(size, video);
+    // The session is frozen. Only output, resolution and layout affect the preview.
+    if (source !== this.previewSource || reason === 'resize') {
+      this.renderPreview(size, source);
+      this.previewSource = source;
+    }
   }
-  refresh() {
-    if (!this.session || this.exporting || !this.el.captureDialog.open) return;
+  refresh(reason) {
+    if (!this.session || !this.el.captureDialog.open) return;
+    if (this.exporting) {
+      if (reason === 'resize') this.previewSource = null;
+      return;
+    }
     try {
-      this.prepare();
+      this.prepare(reason);
     } catch (error) {
       this.releasePreview();
       this.spec = null;
@@ -240,6 +261,7 @@ export class CaptureController {
         });
         e.cancelExportButton.hidden = true;
         e.captureProgress.hidden = true;
+        if (!this.previewSource) this.refresh('resize');
         e.exportButton.focus();
       }
     }
@@ -249,7 +271,7 @@ export class CaptureController {
   }
   releasePreview() {
     const canvas = this.el.capturePreview;
-    this.previewKind = null;
+    this.previewSource = null;
     canvas.width = canvas.height = 1;
     canvas.style.aspectRatio = '';
   }
@@ -282,6 +304,13 @@ export class CaptureController {
     });
     on(e.exportButton, 'click', () => this.export());
     on(e.cancelExportButton, 'click', () => this.cancel());
+    const changed = (event) => {
+      if (this.exporting || !this.session) return;
+      if (event.target === e.captureType) this.pngRequest = null;
+      setText(e.exportStatus, '');
+      this.refresh(event.type);
+    };
+    on(e.durationInput, 'input', changed);
     for (const input of [
       e.captureType,
       e.videoFormatInput,
@@ -289,12 +318,8 @@ export class CaptureController {
       e.durationInput,
       e.fpsInput,
     ])
-      on(input, 'change', () => {
-        if (this.exporting || !this.session) return;
-        e.exportStatus.textContent = '';
-        this.refresh();
-      });
-    on(window, 'resize', () => this.refresh());
+      on(input, 'change', changed);
+    on(window, 'resize', () => this.refresh('resize'));
   }
   destroy() {
     this.destroyed = true;

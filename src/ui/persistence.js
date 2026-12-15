@@ -98,12 +98,44 @@ export function decodeDocument(text) {
   return validateDocument(input);
 }
 
-// The former fixed fade field conveys no authored data. Accept its exact
-// recorded constant in existing saved compositions, never an editable value.
-function readStoredDocument(raw) {
+function preserveStoredDocument(storage, raw) {
+  for (let index = 1; ; index++) {
+    const key = `${DOCUMENT_KEY}:recovery:${index}`;
+    const existing = storage.getItem(key);
+    if (existing === raw) return key;
+    if (existing !== null) continue;
+    storage.setItem(key, raw);
+    if (storage.getItem(key) !== raw) throw new Error('Could not verify the recovery copy.');
+    return key;
+  }
+}
+
+function openStoredDocument(storage, raw) {
   const input = JSON.parse(raw);
-  if (input?.parameters?.fadeDuration === 1) delete input.parameters.fadeDuration;
-  return validateDocument(input);
+  if (input?.parameters?.fadeDuration !== 1)
+    return { document: validateDocument(input), source: 'storage' };
+
+  // Convert the former engine constant once per saved composition.
+  delete input.parameters.fadeDuration;
+  const document = validateDocument(input);
+  const converted = JSON.stringify(input);
+  try {
+    preserveStoredDocument(storage, raw);
+    const current = storage.getItem(DOCUMENT_KEY);
+    if (current !== converted) {
+      if (current !== raw) throw new Error('The saved composition changed during conversion.');
+      storage.setItem(DOCUMENT_KEY, converted);
+      if (storage.getItem(DOCUMENT_KEY) !== converted)
+        throw new Error('Could not verify the converted composition.');
+    }
+    return { document, source: 'storage' };
+  } catch (error) {
+    return {
+      document,
+      source: 'storage',
+      error: `Saved composition opened, but its storage conversion could not be completed. ${error.message}`,
+    };
+  }
 }
 
 export function loadDocument(hash, appearance, storage) {
@@ -115,10 +147,11 @@ export function loadDocument(hash, appearance, storage) {
     }
   }
   try {
-    const saved = (storage ?? localStorage).getItem(DOCUMENT_KEY);
+    const target = storage ?? localStorage;
+    const saved = target.getItem(DOCUMENT_KEY);
     if (saved !== null) {
       try {
-        return { document: readStoredDocument(saved), source: 'storage' };
+        return openStoredDocument(target, saved);
       } catch (error) {
         return {
           document: defaultDocument(appearance),
@@ -154,18 +187,11 @@ export function storeDocument(document, storage) {
     let recoveryKey = null;
     if (saved !== null) {
       try {
-        readStoredDocument(saved);
+        validateDocument(JSON.parse(saved));
       } catch {
-        let index = 1;
-        for (;;) {
-          const key = `${DOCUMENT_KEY}:recovery:${index++}`;
-          const existing = target.getItem(key);
-          if (existing === saved || existing === null) {
-            if (existing === null) target.setItem(key, saved);
-            recoveryKey = key;
-            break;
-          }
-        }
+        recoveryKey = preserveStoredDocument(target, saved);
+        if (target.getItem(DOCUMENT_KEY) !== saved)
+          throw new Error('The saved composition changed while its recovery copy was prepared.');
       }
     }
     target.setItem(DOCUMENT_KEY, value);

@@ -161,7 +161,7 @@ it('presets are full parameters, keep view/camera/appearance, and restore the li
   const { artwork, action, undo } = setup(doc);
   const pose = structuredClone(doc.camera);
   action({ parameters: presetValues(PRESETS[1]) });
-  artwork.restart();
+  expect(artwork.scene.rings).toHaveLength(doc.parameters.maxRings);
   expect(doc.parameters.spawnMode).toBe('generative');
   expect(doc.camera).toEqual(pose);
   expect(doc.view).toBe('2d');
@@ -169,6 +169,6 @@ it('presets are full parameters, keep view/camera/appearance, and restore the li
   undo();
   expect(doc.parameters.spawnMode).toBe('static');
   action(defaultDocument());
-  artwork.restart();
+  expect(artwork.projector.id).toBe('3d');
   expect(doc.camera).toEqual(CAMERA_DEFAULTS);
 });

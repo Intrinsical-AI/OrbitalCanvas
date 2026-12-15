@@ -41,10 +41,6 @@ describe('the authored inventory', () => {
       ...inventory.document,
       parameters: authored(inventory.document.parameters),
     });
-    // The recorded fixed engine constant did not carry an authored value.
-    expect(
-      loadDocument('', 'dark', storage({ [DOC_KEY]: JSON.stringify(inventory.document) })).document
-    ).toEqual(defaultDocument());
     for (const [key, [safe, experimental]] of Object.entries(inventory.ranges)) {
       expect(rangeBounds(key, 'safe')).toEqual(safe);
       expect(rangeBounds(key, 'experimental')).toEqual(experimental);
@@ -113,6 +109,89 @@ describe('the authored inventory', () => {
 });
 
 describe('current document persistence', () => {
+  it('converts the fixed fade constant once, after preserving the original bytes', () => {
+    const historical = structuredClone(inventory.document);
+    historical.parameters.numPoints = 88;
+    historical.camera.zoom = 1.6;
+    const raw = JSON.stringify(historical, null, 2);
+    const recovery = DOC_KEY + ':recovery:2';
+    const store = storage({ [DOC_KEY]: raw, [DOC_KEY + ':recovery:1']: 'earlier recording' });
+    const writes = [];
+    const setItem = store.setItem;
+    store.setItem = (key, value) => {
+      writes.push(key);
+      setItem(key, value);
+    };
+    const converted = structuredClone(historical);
+    delete converted.parameters.fadeDuration;
+    const expected = { document: validateDocument(converted), source: 'storage' };
+
+    expect(loadDocument('#v=2&numPoints=24', 'dark', store)).toMatchObject({
+      document: { parameters: { numPoints: 24 } },
+      source: 'link',
+    });
+    expect(writes).toEqual([]);
+    expect(store.data.get(DOC_KEY)).toBe(raw);
+    expect(loadDocument('', 'dark', store)).toEqual(expected);
+    expect(JSON.parse(store.data.get(DOC_KEY))).toEqual(converted);
+    expect(store.data.get(recovery)).toBe(raw);
+    expect(store.data.get(DOC_KEY + ':recovery:1')).toBe('earlier recording');
+    expect(loadDocument('', 'dark', store)).toEqual(expected);
+    expect(writes).toEqual([recovery, DOC_KEY]);
+  });
+
+  it.each(['recovery', 'document'])('opens the composition when the %s write fails', (stage) => {
+    const historical = structuredClone(inventory.document);
+    historical.parameters.numPoints = 88;
+    const raw = JSON.stringify(historical);
+    const store = storage({ [DOC_KEY]: raw });
+    const setItem = store.setItem;
+    store.setItem = (key, value) => {
+      if ((key === DOC_KEY ? 'document' : 'recovery') === stage) throw new Error('Quota exceeded');
+      setItem(key, value);
+    };
+
+    expect(loadDocument('', 'dark', store)).toMatchObject({
+      document: { parameters: { numPoints: 88 } },
+      source: 'storage',
+      error: expect.stringContaining('Quota exceeded'),
+    });
+    expect(store.data.get(DOC_KEY)).toBe(raw);
+    if (stage === 'document') expect(store.data.get(DOC_KEY + ':recovery:1')).toBe(raw);
+
+    store.setItem = setItem;
+    delete historical.parameters.fadeDuration;
+    expect(loadDocument('', 'dark', store)).toEqual({
+      document: validateDocument(historical),
+      source: 'storage',
+    });
+    expect(store.data).toEqual(
+      new Map([
+        [DOC_KEY, JSON.stringify(historical)],
+        [DOC_KEY + ':recovery:1', raw],
+      ])
+    );
+  });
+
+  it.each([
+    ['conversion', (store) => loadDocument('', 'dark', store)],
+    ['save', (store) => storeDocument(defaultDocument(), store)],
+  ])('preserves a composition saved by another tab during %s recovery', (_, write) => {
+    const raw = JSON.stringify(inventory.document);
+    const newer = defaultDocument('light');
+    newer.parameters.numPoints = 33;
+    const store = storage({ [DOC_KEY]: raw });
+    const setItem = store.setItem;
+    store.setItem = (key, value) => {
+      setItem(key, value);
+      if (key === DOC_KEY + ':recovery:1') setItem(DOC_KEY, JSON.stringify(newer));
+    };
+
+    expect(write(store)).toMatchObject({ error: expect.stringContaining('changed') });
+    expect(store.data.get(DOC_KEY)).toBe(JSON.stringify(newer));
+    expect(store.data.get(DOC_KEY + ':recovery:1')).toBe(raw);
+  });
+
   it('retains all parameters, camera and appearance including Experimental maxima', () => {
     const doc = defaultDocument('light');
     doc.rangeMode = 'experimental';

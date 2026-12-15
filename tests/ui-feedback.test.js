@@ -4,6 +4,9 @@ import { handleKeydown } from '../src/ui/keyboard.js';
 import { CaptureController } from '../src/ui/capture-controller.js';
 import { Scene } from '../src/core/scene.js';
 import { defaultDocument } from '../src/model/document.js';
+import { Editor } from '../src/model/editor.js';
+import { PRESETS } from '../src/model/parameters.js';
+import { Artwork } from '../src/view/artwork.js';
 
 function setup() {
   return Object.assign(Object.create(App.prototype), {
@@ -32,6 +35,107 @@ function setup() {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+function editingApp(doc = defaultDocument()) {
+  const app = setup();
+  app.animation.invalidate = vi.fn();
+  app.editor = new Editor(doc);
+  app.artwork = new Artwork(doc, null, { width: 800, height: 600, dpr: 1 });
+  app.paintHistory = vi.fn();
+  app.status = vi.fn();
+  app.describeCamera = vi.fn();
+  app.persist = vi.fn();
+  vi.stubGlobal('location', { hash: '' });
+  return app;
+}
+
+it('reschedules spawns on interval edits and undo without touching paused trails', () => {
+  const app = editingApp();
+  const { scene } = app.artwork;
+  const original = app.document.parameters.circleInterval;
+  scene.advance(0.1);
+  app.action('timing', { parameters: { circleInterval: 1.7, speed: 1.5 } });
+  expect(scene.nextSpawnAt).toBeCloseTo(scene.time + 1.7);
+  app.undo();
+  expect(scene.nextSpawnAt).toBeCloseTo(scene.time + original);
+  expect(app.animation.invalidate.mock.calls).toEqual([
+    [{ sync: true, repaint: false }],
+    [{ sync: true, repaint: false }],
+  ]);
+  app.action('timing and size', { parameters: { circleInterval: 1.3, size: 5 } });
+  expect(scene.nextSpawnAt).toBeCloseTo(scene.time + 1.3);
+  expect(app.animation.invalidate).toHaveBeenLastCalledWith({ clear: true, sync: true });
+});
+
+it('restarts each preset or reset exactly once and only updates history for real edits', () => {
+  const doc = defaultDocument();
+  doc.parameters.spawnMode = 'static';
+  doc.rangeMode = 'experimental';
+  doc.view = '2d';
+  const app = editingApp(doc);
+  const { scene } = app.artwork;
+  const restart = vi.spyOn(scene, 'restart');
+  const update = vi.spyOn(scene, 'update');
+  app.applyPreset(PRESETS[1]);
+  expect(restart).toHaveBeenCalledOnce();
+  expect(update).not.toHaveBeenCalled();
+  expect(app.artwork.projector.id).toBe('2d');
+  expect(scene.rangeMode).toBe('experimental');
+  expect(app.document.parameters.spawnMode).toBe('generative');
+  scene.advance(0.1);
+  app.applyPreset(PRESETS[1]);
+  expect(restart).toHaveBeenCalledTimes(2);
+  expect(scene.time).toBe(0);
+  expect(app.paintHistory).toHaveBeenCalledOnce();
+  expect(app.persist).toHaveBeenCalledOnce();
+  expect(app.editor.past).toHaveLength(1);
+
+  app.begin('size');
+  app.edit({ parameters: { size: 5 } });
+  app.cancelEdit();
+  expect(app.paintHistory).toHaveBeenCalledOnce();
+  app.undo();
+  expect(app.document.parameters.spawnMode).toBe('static');
+  expect(app.paintHistory).toHaveBeenCalledTimes(2);
+  restart.mockClear();
+  app.action('Reset document', defaultDocument(), { restart: true });
+  expect(restart).toHaveBeenCalledOnce();
+  expect(scene.rangeMode).toBe('safe');
+  expect(app.artwork.projector.id).toBe('3d');
+  expect(app.paintHistory).toHaveBeenCalledTimes(3);
+  expect(app.editor.future).toHaveLength(0);
+});
+
+it('syncs motion controls without repainting and clears only discontinuous or paused edits', () => {
+  const app = setup();
+  app.animation.invalidate = vi.fn();
+  app.artwork.update = vi.fn().mockReturnValue(false);
+  const motion = [
+    { group: 'parameters', key: 'speed' },
+    { group: 'camera', key: 'autoOrbit' },
+  ];
+  app.apply(motion);
+  app.animation.running = true;
+  app.apply(motion);
+  expect(app.artwork.update).not.toHaveBeenCalled();
+
+  app.apply([{ group: 'parameters', key: 'trailHalfLife' }]);
+  app.apply([{ group: 'camera', key: 'zoom' }]);
+  app.apply([{ group: null, key: 'view' }]);
+  app.artwork.update.mockReturnValueOnce(true);
+  app.apply([{ group: 'parameters', key: 'ringCount' }]);
+  app.animation.running = false;
+  app.apply([{ group: 'parameters', key: 'size' }]);
+  expect(app.animation.invalidate.mock.calls).toEqual([
+    [{ sync: true, repaint: false }],
+    [{ sync: true, repaint: false }],
+    [{ clear: false, sync: true }],
+    [{ clear: false, sync: false }],
+    [{ clear: true, sync: true }],
+    [{ clear: true, sync: true }],
+    [{ clear: true, sync: true }],
+  ]);
 });
 
 it('expires transient confirmations after four seconds but never times out an error', () => {
@@ -64,6 +168,7 @@ it('releases the feedback timer on destroy', () => {
     capture: { destroy: vi.fn() },
     viewport: { destroy: vi.fn() },
     controls: { destroy: vi.fn() },
+    panels: { destroy: vi.fn() },
   });
   app.status('Saved', { transient: true });
   expect(vi.getTimerCount()).toBe(1);
@@ -110,6 +215,8 @@ it('describes the committed 3D camera without narrating animation frames', () =>
   const app = setup();
   const doc = defaultDocument();
   app.editor = { document: doc };
+  app.paintHistory = vi.fn();
+  app.persist = vi.fn();
   app.el.cameraSummary = { textContent: '', hidden: false };
   vi.stubGlobal('location', { hash: '' });
   Object.assign(doc.camera, { yaw: Math.PI / 2, pitch: 0, zoom: 1.25, autoOrbit: true });
@@ -149,7 +256,7 @@ it('leaves Escape to the current composition or a control that consumed it', () 
   expect(event.preventDefault).toHaveBeenCalledOnce();
 });
 
-it('does not repeat the same capture validation alert on resize', () => {
+it('preserves capture errors on resize and refreshes validation when options change', () => {
   const options = { format: 'share', resolution: 'screen', duration: 6, fps: 30 };
   let error = '';
   const announce = vi.fn((message) => (error = message));
@@ -183,14 +290,87 @@ it('does not repeat the same capture validation alert on resize', () => {
   capture.prepare();
   expect(error).toContain('seconds');
   expect(capture.el.exportButton.disabled).toBe(true);
-  capture.refresh();
-  capture.refresh();
+  capture.refresh('resize');
+  capture.refresh('resize');
   expect(announce).toHaveBeenCalledOnce();
   capture.el.durationInput.value = '6';
   capture.refresh();
   expect(error).toBe('');
   expect(capture.el.exportButton.disabled).toBe(false);
   expect(announce).toHaveBeenCalledTimes(2);
+
+  capture.el.captureError.textContent = 'Export cancelled.';
+  capture.refresh('resize');
+  expect(error).toBe('Export cancelled.');
+  expect(announce).toHaveBeenCalledTimes(3);
+  capture.renderPreview.mockClear();
+  capture.el.durationInput.value = '';
+  capture.refresh('input');
+  expect(capture.el.exportButton.disabled).toBe(true);
+  expect(capture.el.durationInput.ariaInvalid).toBe('true');
+  capture.el.durationInput.value = '7';
+  capture.refresh('input');
+  expect(error).toBe('');
+  expect(capture.el.exportButton.disabled).toBe(false);
+  expect(capture.el.durationInput.ariaInvalid).toBe('false');
+  expect(capture.renderPreview).not.toHaveBeenCalled();
+  capture.refresh('resize');
+  expect(capture.callbacks.savePreferences).not.toHaveBeenCalled();
+  expect(capture.preferences.capture.duration).toBe(6);
+  capture.refresh('change');
+  expect(capture.callbacks.savePreferences).toHaveBeenCalledOnce();
+  expect(capture.preferences.capture.duration).toBe(7);
+  capture.el.fpsInput.value = '60';
+  capture.refresh('change');
+  expect(capture.renderPreview).toHaveBeenCalledOnce();
+  capture.el.resolutionInput.value = 'portrait';
+  capture.refresh('change');
+  expect(capture.renderPreview).toHaveBeenLastCalledWith({ width: 1080, height: 1920 }, 'portrait');
+});
+
+it.each(['video output', 'new capture session', 'a more recent PNG request'])(
+  'keeps delayed PNG feedback out of %s',
+  (target) => {
+    const capture = Object.assign(Object.create(CaptureController.prototype), {
+      el: {
+        captureDialog: { open: true },
+        captureType: { value: 'png' },
+        captureError: { textContent: '' },
+        exportStatus: { textContent: '' },
+      },
+      session: {},
+      callbacks: { status: vi.fn() },
+    });
+    const canvas = { toBlob: vi.fn() };
+    capture.savePng(canvas);
+    if (target === 'video output') capture.el.captureType.value = 'video';
+    else if (target === 'new capture session') capture.session = {};
+    else capture.savePng(canvas);
+    capture.el.exportStatus.textContent = 'Current status';
+    canvas.toBlob.mock.calls[0][0](null);
+    expect(capture.el.captureError.textContent).toBe('');
+    expect(capture.el.exportStatus.textContent).toBe('Current status');
+    expect(capture.callbacks.status).not.toHaveBeenCalled();
+  }
+);
+
+it('reports a delayed PNG error in the editor after closing Capture', () => {
+  const capture = Object.assign(Object.create(CaptureController.prototype), {
+    el: {
+      captureDialog: { open: false },
+      capturePreview: { style: {} },
+    },
+    session: { wasRunning: true },
+    callbacks: { close: vi.fn(), status: vi.fn() },
+  });
+  const canvas = { toBlob: vi.fn() };
+  capture.savePng(canvas);
+  capture.finishSession();
+  canvas.toBlob.mock.calls[0][0](null);
+  expect(capture.callbacks.close).toHaveBeenCalledWith(true);
+  expect(capture.callbacks.status).toHaveBeenCalledWith('PNG could not be created. Try again.', {
+    transient: false,
+  });
 });
 
 it('keeps the storage warning independent of action feedback until persistence recovers', () => {

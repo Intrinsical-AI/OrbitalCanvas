@@ -34,6 +34,9 @@ const GHOST_NUDGE = 10 / 255;
  */
 const GLOW_BLUR = 16;
 
+// Keep each opacity level's peak capacity. Only the first `used` entries are current.
+const makeBucket = () => ({ items: [], used: 0 });
+
 /**
  * @typedef {{sx: number, sy: number, scale: number, depth: number, opacity: number, depthCue: number}} Slot
  *   `opacity` is the ring's fade; `depthCue` is the 3D depth attenuation, 1 in 2D.
@@ -63,10 +66,10 @@ export class Renderer {
     this.pool = [];
     /** Number of particles projected this frame. */
     this.count = 0;
-    /** Slot references per opacity level, truncated every frame. @type {Slot[][]} */
-    this.buckets = Array.from({ length: ALPHA_LEVELS }, () => []);
-    /** Chord endpoint pool indices per opacity level, as flat pairs. @type {number[][]} */
-    this.chordBuckets = Array.from({ length: CHORD_LEVELS }, () => []);
+    /** @type {{items: Slot[], used: number}[]} */
+    this.buckets = Array.from({ length: ALPHA_LEVELS }, makeBucket);
+    /** Chord endpoint pool indices as flat pairs. @type {{items: number[], used: number}[]} */
+    this.chordBuckets = Array.from({ length: CHORD_LEVELS }, makeBucket);
     /** Reused argument, consumed synchronously by the shape tracer. */
     this.shapeState = { sx: 0, sy: 0, radius: 0, time: 0, pixelScale: 1 };
     /** Device pixels per logical unit for the current frame. */
@@ -81,9 +84,9 @@ export class Renderer {
    * @param {ReturnType<import('./projectors.js').createProjector>} projector
    * @param {{background: string, foreground: string}} theme
    */
-  render(scene, projector, parameters, theme, dt = 0) {
+  render(scene, projector, parameters, theme, dt = 0, clear = false) {
     const { width, height, dpr } = this.surface;
-    this.#drawBackground(theme.background, parameters.trailHalfLife, dt);
+    this.#drawBackground(theme.background, parameters.trailHalfLife, dt, clear);
     const scale = Math.min(width, height) / 720;
     projector.configure({ width: width / scale, height: height / scale });
     this.shapeState.pixelScale = scale;
@@ -101,18 +104,27 @@ export class Renderer {
    *
    * @param {string} background
    */
-  #drawBackground(background, halfLife, dt) {
-    const { ctx, surface } = this;
-    this.sweepElapsed += dt;
+  #drawBackground(background, halfLife, dt, clear) {
+    const alpha = clear ? 1 : trailOpacity(halfLife, dt);
+    if (alpha === 0) return;
+    if (clear) this.sweepElapsed = 0;
+    this.sweepElapsed = background === '#ffffff' && halfLife > 0 ? this.sweepElapsed + dt : 0;
+    const sweep = this.sweepElapsed + 1e-9 >= GHOST_SWEEP_SECONDS;
+    const { ctx } = this;
+    const { width, height } = ctx.canvas;
     ctx.save();
+    // At fractional DPR the backing store can round up past the scaled CSS size.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = background;
-    ctx.globalAlpha = trailOpacity(halfLife, dt);
-    ctx.fillRect(0, 0, surface.width, surface.height);
-    if (this.sweepElapsed + 1e-9 >= GHOST_SWEEP_SECONDS) {
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = GHOST_NUDGE;
-      ctx.fillRect(0, 0, surface.width, surface.height);
+    ctx.globalAlpha = alpha;
+    ctx.fillRect(0, 0, width, height);
+    if (sweep) {
+      if (!clear) {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = GHOST_NUDGE;
+        ctx.fillRect(0, 0, width, height);
+      }
       this.sweepElapsed = Math.max(
         0,
         this.sweepElapsed -
@@ -133,7 +145,7 @@ export class Renderer {
    * @param {ReturnType<import('./projectors.js').createProjector>} projector
    */
   #project(scene, projector, size) {
-    for (const bucket of this.buckets) bucket.length = 0;
+    for (const bucket of this.buckets) bucket.used = 0;
     const depthCue = projector.usesDepthCue;
     const extent = 1;
 
@@ -157,7 +169,8 @@ export class Renderer {
       // Level k holds alphas in (k / L, (k + 1) / L] and is filled at its upper edge, so a
       // fully opaque particle is drawn at exactly 1.
       const level = Math.min(ALPHA_LEVELS - 1, Math.ceil(alpha * ALPHA_LEVELS) - 1);
-      this.buckets[level].push(slot);
+      const bucket = this.buckets[level];
+      bucket.items[bucket.used++] = slot;
     });
     this.count = i;
   }
@@ -180,11 +193,12 @@ export class Renderer {
 
     shapeState.time = scene.time;
     for (let level = 0; level < ALPHA_LEVELS; level++) {
-      const bucket = this.buckets[level];
-      if (!bucket.length) continue;
+      const { items, used } = this.buckets[level];
+      if (!used) continue;
       ctx.globalAlpha = (level + 1) / ALPHA_LEVELS;
       ctx.beginPath();
-      for (const p of bucket) {
+      for (let i = 0; i < used; i++) {
+        const p = items[i];
         shapeState.sx = p.sx;
         shapeState.sy = p.sy;
         shapeState.radius = config.size * p.scale;
@@ -215,31 +229,24 @@ export class Renderer {
    */
   #drawEdges(scene, config, theme) {
     const n = this.count;
-    const { rings } = scene;
     if (n < 2 || config.chordAlpha <= 0) return;
 
     const points = config.numPoints;
     const capacity =
       points * Math.max(1, config.spawnMode === 'static' ? config.ringCount : config.maxRings);
-    const firstSeq = rings[0].seq;
-    const liveRings = rings.length;
     const timeMs = scene.time * 1000;
 
     const frame = Math.floor(timeMs / config.edgeFrequency);
     const skip = Math.floor(Math.abs(Math.sin(frame * 0.1)) * (capacity / 3)) + 1;
     const stride = (skip + (frame % capacity)) % capacity;
 
-    for (const bucket of this.chordBuckets) bucket.length = 0;
+    for (const bucket of this.chordBuckets) bucket.used = 0;
     for (let a = 0; a < n; a++) {
-      const ringIndex = Math.floor(a / points);
-      const identity = (firstSeq + ringIndex) * points + (a % points);
       // Forward along the stride; wrap back by one capacity when that runs past the newest
       // ring, which keeps every particle connected once the ring set is full.
-      let partnerRing = Math.floor((identity + stride) / points) - firstSeq;
-      if (partnerRing >= liveRings) partnerRing -= capacity / points;
-      if (partnerRing < 0 || partnerRing >= liveRings) continue;
-      const b = partnerRing * points + ((identity + stride) % points);
-      if (b === a) continue;
+      let b = a + stride;
+      if (b >= n) b -= capacity;
+      if (b < 0 || b >= n || b === a) continue;
 
       const pa = this.pool[a];
       const pb = this.pool[b];
@@ -247,7 +254,8 @@ export class Renderer {
       if (opacity <= 0) continue;
       const bucket =
         this.chordBuckets[Math.min(CHORD_LEVELS, Math.ceil(opacity * CHORD_LEVELS)) - 1];
-      bucket.push(a, b);
+      bucket.items[bucket.used++] = a;
+      bucket.items[bucket.used++] = b;
     }
 
     const { ctx } = this;
@@ -258,11 +266,11 @@ export class Renderer {
     ctx.lineWidth = config.lineWidth;
 
     for (let level = 0; level < CHORD_LEVELS; level++) {
-      const pairs = this.chordBuckets[level];
-      if (!pairs.length) continue;
+      const { items: pairs, used } = this.chordBuckets[level];
+      if (!used) continue;
       ctx.globalAlpha = (config.chordAlpha * (level + 1)) / CHORD_LEVELS;
       ctx.beginPath();
-      for (let k = 0; k < pairs.length; k += 2) {
+      for (let k = 0; k < used; k += 2) {
         const pa = this.pool[pairs[k]];
         const pb = this.pool[pairs[k + 1]];
         ctx.moveTo(pa.sx, pa.sy);
@@ -271,25 +279,6 @@ export class Renderer {
       ctx.stroke();
     }
     ctx.restore();
-  }
-
-  /**
-   * Paint the whole backing store with the background, bypassing the translucent trail fill.
-   * `clearRect` is not used: on an `alpha: false` context it clears to opaque black, which
-   * is wrong for the light theme.
-   *
-   * @param {string} background
-   */
-  clear(background) {
-    const { ctx } = this;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = background;
-    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.restore();
-    this.sweepElapsed = 0;
   }
 }
 

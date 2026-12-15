@@ -63,8 +63,8 @@ function disc(ctx, { sx, sy, radius }) {
 }
 
 /**
- * Tumbled vertices `[x, y, z]` × 12. The tumble depends only on time, so every particle in
- * a frame shares it and it is computed once per frame rather than once per particle.
+ * Tumbled vertices `[x, y, radiusFactor]` × 12. All particles at the same simulation
+ * time share both the orientation and the depth-dependent sub-disc sizes.
  */
 const tumbled = new Float64Array(ICOSAHEDRON_VERTICES.length * 3);
 let tumbledAt = NaN;
@@ -83,7 +83,8 @@ function tumble(time) {
     const zy = -vx * sinA + vz * cosA;
     tumbled[k++] = vx * cosA + vz * sinA;
     tumbled[k++] = vy * cosB - zy * sinB;
-    tumbled[k++] = vy * sinB + zy * cosB;
+    const z = vy * sinB + zy * cosB;
+    tumbled[k++] = 0.7 + 0.28 * z; // [0.42, 0.98] on the unit sphere.
   }
 }
 
@@ -102,12 +103,11 @@ function icosahedron(ctx, { sx, sy, radius, time, pixelScale }) {
 
   tumble(time);
   for (let k = 0; k < tumbled.length; k += 3) {
-    // 0.7 + 0.28 * z stays within [0.42, 0.98] on the unit sphere.
     traceDisc(
       ctx,
       sx + tumbled[k] * clusterRadius,
       sy + tumbled[k + 1] * clusterRadius,
-      radius * (0.7 + 0.28 * tumbled[k + 2])
+      radius * tumbled[k + 2]
     );
   }
 }

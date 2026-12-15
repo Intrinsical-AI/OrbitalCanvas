@@ -3,7 +3,7 @@ import { Camera } from './camera.js';
 import { createProjector } from './projectors.js';
 import { Renderer } from './renderer.js';
 
-const PALETTES = {
+export const PALETTES = {
   light: { background: '#ffffff', foreground: '#000000' },
   dark: { background: '#000000', foreground: '#ffffff' },
 };
@@ -17,12 +17,18 @@ export class Artwork {
     this.projector = createProjector(document.view, this.camera);
     this.renderer = new Renderer(context, surface);
   }
-  update(changes) {
-    const keys = new Set(changes.filter((c) => c.group === 'parameters').map((c) => c.key));
-    if (keys.size || changes.some((c) => c.group === null && c.key === 'rangeMode'))
-      this.scene.update(keys, this.document.rangeMode);
+  #syncProjection() {
     if (this.projector.id !== this.document.view)
       this.projector = createProjector(this.document.view, this.camera);
+  }
+  update(changes) {
+    this.#syncProjection();
+    // Camera gestures only update the live pose. Allocate a key set for scene edits only.
+    let keys;
+    for (const { group, key } of changes) {
+      if (group === 'parameters' || key === 'rangeMode') (keys ??= new Set()).add(key);
+    }
+    return keys ? this.scene.update(keys, this.document.rangeMode) : false;
   }
   advance(dt, interacting = false) {
     this.scene.advance(dt);
@@ -33,11 +39,11 @@ export class Artwork {
   }
   paint(dt = 0, clear = false) {
     const theme = PALETTES[this.document.appearance];
-    if (clear) this.renderer.clear(theme.background);
-    this.renderer.render(this.scene, this.projector, this.document.parameters, theme, dt);
+    this.renderer.render(this.scene, this.projector, this.document.parameters, theme, dt, clear);
   }
   restart(population = 'full') {
-    this.scene.restart(population);
+    this.#syncProjection();
+    this.scene.restart(population, this.document.rangeMode);
   }
   snapshot() {
     return structuredClone(this.document);

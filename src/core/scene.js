@@ -7,8 +7,7 @@ export const PARTICLE_BUDGET = 4000;
 export class Scene {
   constructor(parameters, rangeMode) {
     this.parameters = parameters;
-    this.rangeMode = rangeMode;
-    this.restart();
+    this.restart('full', rangeMode);
   }
   get particleCount() {
     return this.rings.length * this.parameters.numPoints;
@@ -26,7 +25,8 @@ export class Scene {
       ring.radius = 1 - ring.radialSlot * ringSpacing;
     }
   }
-  restart(population = 'full') {
+  restart(population = 'full', rangeMode = this.rangeMode) {
+    this.rangeMode = rangeMode;
     const { spawnMode, ringCount, maxRings, planeAngle, circleInterval } = this.parameters;
     const isStatic = spawnMode === 'static';
     const count = isStatic ? ringCount : population === 'intro' ? 1 : maxRings;
@@ -54,14 +54,14 @@ export class Scene {
       if (ring.lifecycle !== 'leaving' && remaining-- <= 0) leaveRing(ring, this.time);
     }
   }
-  /** The document has already applied these fields. Rebuild only structural changes. */
+  /** Apply updated document fields and return whether the scene was rebuilt. */
   update(keys, rangeMode) {
     this.rangeMode = rangeMode;
     const { spawnMode, planeAngle, circleInterval } = this.parameters;
     const generative = spawnMode === 'generative';
     if (keys.has('spawnMode') || (!generative && keys.has('ringCount'))) {
       this.restart();
-      return;
+      return true;
     }
     const planes = keys.has('planeAngle');
     const radii = keys.has('innerRatio') || (generative && keys.has('ringSpacing'));
@@ -77,6 +77,7 @@ export class Scene {
       if (keys.has('maxRings')) this.#evictOldest();
     }
     this.#enforceBudget();
+    return false;
   }
   #advanceTo(time) {
     const dt = time - this.time;

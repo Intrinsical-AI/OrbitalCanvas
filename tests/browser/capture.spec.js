@@ -1,4 +1,12 @@
-import { test, expect, openEditor, selectableShare, INTERACTION_LINK } from './helpers.js';
+import {
+  test,
+  expect,
+  openEditor,
+  editPanel,
+  selectableShare,
+  storedDocument,
+  INTERACTION_LINK,
+} from './helpers.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
@@ -111,18 +119,30 @@ async function receipt(download, spec, testInfo, label) {
   return stream;
 }
 
-test('PNG is the exact original canvas, and closing Capture releases its preview', async ({
+test('PNG keeps the exact frame after motion edits and Capture releases its preview', async ({
   page,
 }, testInfo) => {
   await openEditor(page, LIGHTWEIGHT.replace('trailHalfLife=0', 'trailHalfLife=0.38'));
+  await editPanel(page);
   await page.locator('#playButton').click();
-  await page.waitForTimeout(250);
-  await page.locator('#playButton').click();
-  const original = await page
-    .locator('#canvas')
-    .evaluate((c) => ({ width: c.width, height: c.height, png: c.toDataURL('image/png') }));
-  await page.locator('#captureButton').click();
+  const original = await page.locator('#canvas').evaluate(async (canvas) => {
+    for (let frame = 0; frame < 8; frame++) await new Promise(requestAnimationFrame);
+    const png = canvas.toDataURL('image/png');
+    const speed = document.getElementById('speedControl');
+    speed.value = '1.5';
+    speed.dispatchEvent(new Event('input', { bubbles: true }));
+    speed.dispatchEvent(new Event('change', { bubbles: true }));
+    const interval = document.getElementById('circleIntervalControl');
+    interval.value = '1.7';
+    interval.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('captureButton').click();
+    return { width: canvas.width, height: canvas.height, png };
+  });
   await expect(capture(page)).toBeVisible();
+  expect((await storedDocument(page)).parameters).toMatchObject({
+    speed: 1.5,
+    circleInterval: 1.7,
+  });
   await expect(page.locator('#captureSummary')).toHaveText(
     `${original.width} × ${original.height} · native PNG`
   );
@@ -164,7 +184,7 @@ test('PNG is the exact original canvas, and closing Capture releases its preview
   await expect
     .poll(() => page.locator('#capturePreview').evaluate((c) => [c.width, c.height]))
     .toEqual([1, 1]);
-  await expect(page.locator('#playButton')).toHaveText('Play');
+  await expect(page.locator('#playButton')).toHaveText('Pause');
 });
 
 test('capture previews remain display-sized, preferences persist separately, and workload recommendations do not block export', async ({
@@ -191,13 +211,30 @@ test('capture previews remain display-sized, preferences persist separately, and
   expect(preview.w).toBeLessThan(1080);
   expect(preview.h).toBeLessThan(1920);
   expect(preview.h).toBeLessThanOrEqual(Math.ceil(preview.rect) + 1);
-  await chooseCapture(page, { resolutionInput: 'landscape', fpsInput: 120, durationInput: 16 });
+  await chooseCapture(page, { resolutionInput: 'landscape', fpsInput: 120 });
+  const duration = page.locator('#durationInput');
+  const savedDuration = () =>
+    page.evaluate(
+      () => JSON.parse(localStorage.getItem('orbital-canvas:preferences:v2')).capture.duration
+    );
+  await duration.fill('0');
+  await expect(duration).toHaveAttribute('aria-invalid', 'true');
+  await expect(duration).toHaveAttribute('aria-errormessage', 'captureError');
+  await expect(errorField(page)).toContainText('seconds');
+  await expect(exportButton(page)).toBeDisabled();
+  await duration.fill('16');
+  await expect(duration).toHaveAttribute('aria-invalid', 'false');
   await expect(page.locator('#captureError')).toHaveText('');
   await expect(page.locator('#captureSummary')).toContainText('recommended up to 15 s');
   await expect(page.locator('#captureSummary')).toContainText('longer export may take time');
-  await expect(page.locator('#durationInput')).toHaveValue('16');
+  await expect(duration).toBeFocused();
   await expect(exportButton(page)).toBeEnabled();
-  await chooseCapture(page, { durationInput: 15 });
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  expect(await savedDuration()).toBe(6);
+  await duration.blur();
+  expect(await savedDuration()).toBe(16);
+  await duration.fill('15');
+  await duration.blur();
   const saved = await page.evaluate(() => ({
     disabled: document.getElementById('exportButton').disabled,
     doc: localStorage.getItem('orbital-canvas:document:v2'),
