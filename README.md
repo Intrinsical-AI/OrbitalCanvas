@@ -8,7 +8,7 @@ fonts and preset previews are bundled locally.
 [Open Orbital Canvas](https://intrinsical-ai.github.io/OrbitalCanvas/). GitHub Pages
 publishes the tested `dist/` artifact from `main` after the Chromium, Firefox and WebKit checks pass.
 
-![Desktop editor](resources/interface.png)
+![Desktop editor with the inspector open beside a monochrome composition](docs/images/editor-desktop.png)
 
 Inspired by [Geometría Aurea](https://instagram.com/geometria_aurea/).
 
@@ -55,8 +55,9 @@ projection changes, recentering, resizing, and scene restarts start with a clean
 While paused, changes to speed, auto-orbit and spawn interval preserve the displayed frame
 and its trails. Resizing keeps the previous frame visible until the new size is painted.
 
-The inspector sits beside the artwork on desktop and on landscape screens at least 720px
-wide, and becomes an expandable bottom sheet on narrower portrait screens. With the inspector
+The inspector sits beside the artwork from 1024px wide, from 720px wide in landscape,
+and in compact landscape from 568px wide and up to 500px high. Other layouts use an
+expandable bottom sheet. With the inspector
 open from 1024px, the bottom bar centres on the artwork column. From 720px, Undo and Redo live
 in the bottom bar; on narrower screens they sit in the inspector header and under More.
 **Hide UI** fills the canvas and keeps only the status line, so shortcut actions still confirm.
@@ -67,7 +68,7 @@ particle colour below 3:1 contrast against the background is flagged, never chan
 Reduced motion opens a complete, paused scene. In that mode, fresh documents disable auto-orbit;
 saved and shared documents preserve the explicit choice for when Play is pressed.
 
-![Mobile editor](resources/interface-mobile.png)
+![Mobile editor with the inspector open below the composition](docs/images/editor-mobile.png)
 
 ## Gestures and shortcuts
 
@@ -111,7 +112,10 @@ selectable link. Feedback and the link appear in the editor or the current Captu
 A pending share cannot open a stale fallback or steal focus from a new edit or export.
 When focus has moved since the share action, the valid fallback link remains available
 without moving focus back to it.
-Opening a link restarts the simulation; PNG preserves the exact visual frame.
+Opening a link restarts the simulation and starts a fresh edit history. In the same tab,
+playback and the inspector stay as you left them. If Capture is exporting video, the
+latest requested configuration opens as soon as the export completes, fails or is
+cancelled. PNG preserves the exact visual frame.
 
 Documents use `orbital-canvas:document:v2`; preferences use
 `orbital-canvas:preferences:v2`. Earlier versions have no reader or migration.
@@ -183,14 +187,15 @@ and cancellable. They may reach the actual encoded-payload limit of **60 MiB**, 
 **64 MiB** final-file guard required by the in-memory output strategy.
 
 **MP4 · H.264 for sharing** targets Telegram, WhatsApp and Instagram. It tries H.264 Main,
-then High, then Constrained Baseline — the only profile the OpenH264 software encoder used by
-Firefox and Chromium on Linux provides — and reports failure without changing codecs. It
+then High, then Constrained Baseline. Available encoders and profiles vary by browser
+and operating system. If all profiles fail, Capture reports why. This output
 allows up to 60 FPS, Instagram's limit; 120 FPS needs Automatic. Every export places a key
 frame every 2 seconds. When no profile can be opened, the error lists each rejected configuration and the
 browser's reason.
 
-Not every browser can encode H.264: Firefox on Linux, for example, may report the codec as
-supported and then fail to open its encoder. The app does not bundle its own H.264 encoder
+Some browsers report H.264 support and then fail to open an encoder. Capture repairs
+[malformed H.264 configuration records from affected Firefox versions](https://bugzilla.mozilla.org/show_bug.cgi?id=2049470)
+when the encoder produces the affected header. The app does not bundle its own H.264 encoder
 (licensing and patents). In that case export from a Chromium-based browser or Safari, or
 choose **Automatic** and convert the result for Telegram, WhatsApp or Instagram:
 
@@ -241,7 +246,8 @@ camera interaction, feedback, persistence, limits and capture failures, includin
 Mediabunny cleanup patch. DOM controls and user interactions are exercised by browser tests.
 Pre-commit runs lint, formatting and tests.
 
-Browser checks require the pinned Playwright browsers and `ffprobe`. `npm run smoke -- --project=chromium`
+Browser checks require the pinned Playwright browsers, `ffprobe` and `ffmpeg` for strict MP4 decoding.
+`npm run smoke -- --project=chromium`
 and `npm run visuals` build the current source automatically. To build once and test the same
 artifact across browsers:
 
@@ -261,8 +267,9 @@ Unavailable native encoding is reported explicitly; Chromium must produce a real
 export at 30 FPS. Physical mobile devices still need separate acceptance.
 
 Browser receipts and visual previews are written to `/tmp/orbital-browser-*` (or the directory
-selected by `ORBITAL_ARTIFACTS`, which must be outside the repository). `npm run visuals` generates the four preset previews and
-desktop/mobile screenshots there; it never overwrites `resources/`. Browser runs are separate
+selected by `ORBITAL_ARTIFACTS`, which must be outside the repository). `npm run visuals` generates the four preset previews,
+desktop and mobile screenshots, and a social cover there. Original artwork lives in `resources/`
+and the maintained screenshots in `docs/images/`. Browser runs are separate
 from the lightweight local checks above.
 
 ## License

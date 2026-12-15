@@ -61,3 +61,29 @@ for (const [name, viewport] of [
     await page.screenshot({ path: testInfo.outputPath(name) });
   });
 }
+
+test('@visuals social cover', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1200, height: 630 });
+  await timedArtwork(page, '#v=2&appearance=dark&orbit=0', true);
+  const png = await page.locator('#canvas').evaluate(async (artwork) => {
+    const cover = document.createElement('canvas');
+    cover.width = 1200;
+    cover.height = 630;
+    const ctx = cover.getContext('2d', { alpha: false });
+    const side = artwork.height;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, cover.width, cover.height);
+    ctx.drawImage(artwork, (artwork.width - side) / 2, 0, side, side, 542, 15, 600, 600);
+
+    await document.fonts.load('600 96px "Inter Tight"');
+    ctx.fillStyle = '#fff';
+    ctx.font = '600 96px "Inter Tight"';
+    ctx.fillText('Orbital', 66, 276);
+    ctx.fillText('Canvas', 66, 374);
+    ctx.fillStyle = '#aaa';
+    ctx.font = '400 26px "Inter Tight"';
+    ctx.fillText('Generative art editor', 70, 434);
+    return cover.toDataURL('image/png').split(',')[1];
+  });
+  await writeFile(testInfo.outputPath('social.png'), Buffer.from(png, 'base64'));
+});
