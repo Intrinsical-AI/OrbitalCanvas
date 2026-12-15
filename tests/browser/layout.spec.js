@@ -30,7 +30,8 @@ function measureLayout() {
     head: rect('.panel__head'),
     tabs: rect('.panel__tabs'),
     body: rect('.panel__body'),
-    secondControl: rect('.essentials .control:nth-child(2)'),
+    firstSlider: rect('#numPointsControl'),
+    secondSlider: rect('#planeAngleControl'),
     smallestTarget: Math.min(
       ...targets.flatMap((field) => [field.offsetWidth, field.offsetHeight])
     ),
@@ -57,7 +58,13 @@ async function expectSurfaceSize(page, dpr = 1) {
 
 for (const viewport of [
   { width: 1280, height: 800 },
+  { width: 320, height: 568 },
   { width: 390, height: 844 },
+  { width: 568, height: 320 },
+  { width: 640, height: 360 },
+  { width: 667, height: 375 },
+  { width: 719, height: 375 },
+  { width: 720, height: 375 },
   { width: 844, height: 390 },
   { width: 768, height: 1024 },
   { width: 960, height: 640 },
@@ -68,8 +75,12 @@ for (const viewport of [
     await page.setViewportSize(viewport);
     await openEditor(page);
     await editPanel(page);
+    const compactLandscape =
+      viewport.width >= 568 && viewport.width > viewport.height && viewport.height <= 500;
     const side =
-      viewport.width >= 1024 || (viewport.width >= 720 && viewport.width > viewport.height);
+      viewport.width >= 1024 ||
+      (viewport.width >= 720 && viewport.width > viewport.height) ||
+      compactLandscape;
     let bounds;
     for (const theme of ['dark', 'light']) {
       if (theme === 'light') await more(page, 'themeButton');
@@ -104,7 +115,10 @@ for (const viewport of [
       expect(bounds.editFill).not.toBe(bounds.captureFill);
       if (viewport.height <= 500) {
         expect(bounds.head.y).toBeCloseTo(bounds.tabs.y, 0);
-        expect(bounds.secondControl.bottom).toBeLessThanOrEqual(bounds.body.bottom);
+        const lastVisibleSlider = viewport.height >= 375 ? bounds.secondSlider : bounds.firstSlider;
+        expect(lastVisibleSlider.bottom).toBeLessThanOrEqual(bounds.body.bottom);
+        expect(bounds.art.width).toBeGreaterThanOrEqual(200);
+        expect(bounds.art.height).toBeGreaterThanOrEqual(170);
       }
       await page.screenshot({
         path: testInfo.outputPath(`${viewport.width}x${viewport.height}-${theme}.png`),
@@ -120,7 +134,8 @@ for (const viewport of [
     const menu = await page.locator('.menu__body').boundingBox();
     expect(menu.y + menu.height).toBeLessThanOrEqual(viewport.height + 1);
     await page.keyboard.press('Escape');
-    if (!side) {
+    if (side) await expect(page.locator('#expandButton')).toBeHidden();
+    else {
       await page.locator('#expandButton').click();
       const smaller = await page.locator('#canvas').boundingBox();
       expect(smaller.height).toBeLessThan(bounds.art.height);
@@ -177,6 +192,33 @@ test('narrow layouts expose undo and redo without opening the inspector and dism
   await page.locator('#playButton').focus();
   await expect(menu).toHaveJSProperty('open', false);
   await expect(page.locator('#playButton')).toBeFocused();
+});
+
+test('compact landscape keeps scroll, keyboard access and history on rotation', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await openEditor(page);
+  await editPanel(page);
+  await page.locator('#expandButton').click();
+  await page.setViewportSize({ width: 568, height: 320 });
+  await expect(page.locator('#expandButton')).toBeHidden();
+  await expect(page.locator('#editTab')).toHaveAttribute('aria-selected', 'true');
+  await numeric(page, 'Trail length', 0.6);
+  await expect(page.locator('#trailHalfLifeControl')).toBeFocused();
+  expect((await storedDocument(page)).parameters.trailHalfLife).toBe(0.6);
+
+  await page.locator('#moreMenu summary').click();
+  const undo = page.locator('.mobile-action [data-action="undo"]');
+  await expect(undo).toBeVisible();
+  await undo.click();
+  await expect(page.locator('#moreMenu summary')).toBeFocused();
+  await expect(page.locator('#trailHalfLifeControl')).toHaveValue('0.12');
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(page.locator('#expandButton')).toBeVisible();
+  await expect(page.locator('#expandButton')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#editTab')).toHaveAttribute('aria-selected', 'true');
 });
 
 test('performance readout and composition summary remain useful outside Help without live-region spam', async ({

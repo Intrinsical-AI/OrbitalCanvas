@@ -201,7 +201,7 @@ body[data-panel='hidden'] .workspace {
   gap: var(--gap);
 }
 .stage:has(.panel.is-expanded:not([hidden])) {
-  grid-template-rows: minmax(0, 1fr) 75%;
+  grid-template-rows: minmax(0, 1fr) clamp(75%, 264px, 90%);
 }
 .artwork {
   grid-area: artwork;
@@ -727,7 +727,9 @@ progress {
     min-width: 5em;
   }
 }
-@media (min-width: 1024px), (min-width: 720px) and (orientation: landscape) {
+@media (min-width: 1024px),
+  (min-width: 720px) and (orientation: landscape),
+  (min-width: 568px) and (max-height: 500px) and (orientation: landscape) {
   .stage:has(.panel:not([hidden])),
   .stage:has(.panel.is-expanded:not([hidden])) {
     grid-template-areas: 'panel artwork';
@@ -743,49 +745,6 @@ progress {
   .workspace:has(.panel:not([hidden])) > .bottom-bar {
     margin-left: calc(var(--panel-width) + var(--gap));
     max-width: calc(100% - var(--panel-width) - var(--gap));
-  }
-}
-@media (min-width: 720px) and (max-height: 500px) {
-  :root {
-    --edge-top: calc(6px + env(safe-area-inset-top, 0px));
-    --edge-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
-    --gap: 6px;
-  }
-  .bottom-bar {
-    padding-block: 4px;
-  }
-  .panel {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  .panel__head {
-    padding: 4px;
-  }
-  .panel__head h2 {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  .panel__tabs {
-    padding: 4px;
-    gap: 4px;
-    border-bottom: 0;
-  }
-  .panel__tabs button {
-    min-width: 44px;
-    padding: 4px;
-  }
-  .panel__body {
-    grid-column: 1 / -1;
-    border-top: 1px solid var(--line);
-    padding-block: 6px;
-  }
-  .control {
-    padding-block: 4px;
   }
 }
 @media (max-width: 719px) {
@@ -843,6 +802,59 @@ progress {
   }
   .dialog {
     padding: 14px;
+  }
+}
+@media (min-width: 720px) and (max-height: 500px),
+  (min-width: 568px) and (max-height: 500px) and (orientation: landscape) {
+  :root {
+    --edge-top: calc(6px + env(safe-area-inset-top, 0px));
+    --edge-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+    --gap: 6px;
+  }
+  .bottom-bar {
+    padding-block: 4px;
+  }
+  .panel {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .panel__head {
+    padding: 4px;
+  }
+  .panel__head h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .panel__tabs {
+    padding: 4px;
+    gap: 4px;
+    border-bottom: 0;
+  }
+  .panel__tabs button {
+    min-width: 44px;
+    padding: 4px;
+  }
+  .panel__body {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--line);
+    padding-block: 6px;
+  }
+  .control {
+    padding-block: 4px;
+  }
+}
+@media (min-width: 568px) and (max-width: 719px) and (max-height: 500px) and (orientation: landscape) {
+  :root {
+    --panel-width: clamp(280px, 47vw, 340px);
+  }
+  .control__head--number {
+    grid-template-columns: minmax(0, 1fr) 64px 32px 44px;
+    gap: 6px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
