@@ -21,10 +21,11 @@ export class CameraInteraction {
     app.on(this.canvas, 'pointerdown', (event) => this.pointerdown(event));
     app.on(this.canvas, 'pointermove', (event) => this.pointermove(event));
     app.on(this.canvas, 'pointerup', (event) => this.pointerup(event));
-    app.on(this.canvas, 'pointercancel', () => this.cancel());
-    app.on(this.canvas, 'lostpointercapture', (event) => {
-      if (this.pointers.has(event.pointerId)) this.cancel();
-    });
+    for (const type of ['pointercancel', 'lostpointercapture']) {
+      app.on(this.canvas, type, (event) => {
+        if (this.pointers.has(event.pointerId)) this.cancel();
+      });
+    }
     app.on(this.canvas, 'wheel', (event) => this.wheel(event), { passive: false });
     app.on(this.canvas, 'dblclick', () => app.recenter());
     app.on(this.canvas, 'blur', () => {

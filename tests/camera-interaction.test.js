@@ -168,6 +168,9 @@ it('pointer cancellation restores the live gesture start without adding history'
   pointer('pointerdown', 1, 20, 30);
   pointer('pointermove', 1, 60, 90);
   expect(editor.document.camera.yaw).not.toBe(before.yaw);
+  pointer('pointercancel', 2);
+  expect(interaction.active).toBe(true);
+  expect(canvas.hasPointerCapture(1)).toBe(true);
   pointer('pointercancel', 1);
   expect(structuredClone(editor.document.camera)).toEqual(before);
   expect(editor.pending).toBeNull();

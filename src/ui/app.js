@@ -3,7 +3,7 @@ import { CAMERA_DEFAULTS, defaultDocument } from '../model/document.js';
 import { Editor } from '../model/editor.js';
 import { PARTICLE_BUDGET } from '../core/scene.js';
 import { Artwork } from '../view/artwork.js';
-import { Viewport, currentDpr } from '../view/viewport.js';
+import { Viewport } from '../view/viewport.js';
 import { Animation } from './animation.js';
 import { Controls } from './controls.js';
 import { CameraInteraction } from './camera-interaction.js';
@@ -39,15 +39,15 @@ export class App {
     if (!context) throw new Error('Could not create the artwork canvas.');
     this.animation = new Animation(
       (dt, elapsed) => this.advance(dt, elapsed),
-      (dt, clear, sync) => this.draw(dt, clear, sync)
+      (dt, clear) => this.draw(dt, clear),
+      () => this.sync(),
+      () => this.viewport.needsResize
     );
-    this.viewport = new Viewport(this.el.canvas, context, () =>
-      this.animation.invalidate({ clear: true })
-    );
+    this.viewport = new Viewport(this.el.canvas, context, () => this.animation.schedule());
     this.artwork = new Artwork(this.document, context, this.viewport);
     this.sharing = new Sharing(this);
     this.panels = new Panels(this.doc, this.el, this.viewport, {
-      onHide: () => this.sharing.invalidate(),
+      onHide: () => this.sharing.clear(),
       canToggle: () => !this.capture.exporting,
     });
     this.controls = new Controls(
@@ -87,12 +87,12 @@ export class App {
     this.el.versionLabel.textContent = 'Orbital Canvas · ' + version;
     this.bind();
     this.panels.set('closed');
-    this.sync();
+    this.paintHistory();
     this.describeCamera();
-    this.animation.invalidate({ clear: true });
+    this.animation.invalidate({ clear: true, sync: true });
     this.animation.flush();
-    this.paintPlay();
-    if (!this.reducedMotion) this.start();
+    if (this.reducedMotion) this.paintPlay();
+    else this.start();
     if (boot.error) this.status(boot.error);
   }
   on(target, type, handler, options = {}) {
@@ -111,9 +111,24 @@ export class App {
   }
   apply(changes) {
     if (!changes.length) return;
-    this.artwork.update(changes);
+    const motionOnly = changes.every(
+      ({ group, key }) =>
+        (group === 'parameters' && (key === 'speed' || key === 'circleInterval')) ||
+        (group === 'camera' && key === 'autoOrbit')
+    );
+    // Only the spawn deadline needs updating before the next simulation step.
+    if (motionOnly) {
+      if (changes.some(({ key }) => key === 'circleInterval')) this.artwork.update(changes);
+      this.animation.invalidate({ sync: true, repaint: false });
+      return;
+    }
+    const restarted = this.artwork.update(changes);
+    const clear =
+      !this.running ||
+      restarted ||
+      changes.some(({ key }) => key === 'appearance' || key === 'view');
     const sync = changes.some(({ group, key }) => group !== 'camera' || key === 'autoOrbit');
-    this.animation.invalidate({ clear: true, sync });
+    this.animation.invalidate({ clear, sync });
   }
   edit(patch) {
     this.apply(this.editor.edit(patch));
@@ -121,19 +136,20 @@ export class App {
   commit() {
     const entry = this.editor.commit();
     if (entry) this.changed(entry.changes);
-    if (this.dirty) this.persist();
-    this.paintHistory();
+    else if (this.dirty) this.persist();
     return entry;
   }
   cancelEdit() {
     const entry = this.editor.cancel();
     if (entry) this.apply(entry.changes);
-    this.paintHistory();
   }
-  action(label, patch) {
+  action(label, patch, { restart = false } = {}) {
     this.finishEdit();
     this.begin(label);
-    this.edit(patch);
+    const changes = this.editor.edit(patch);
+    // Presets and reset replace the population, even if the document was unchanged.
+    if (restart) this.restart('full');
+    else this.apply(changes);
     return this.commit();
   }
   changeParameter(key, value, finish, label) {
@@ -150,20 +166,19 @@ export class App {
       this.apply(entry.changes);
       this.changed(entry.changes);
       this.status((redo ? 'Redid ' : 'Undid ') + entry.label, { transient: true });
-      this.persist();
     } else this.status(redo ? 'Nothing to redo' : 'Nothing to undo', { transient: true });
-    this.paintHistory();
   }
   changed(changes) {
     if (changes.some(({ group, key }) => group === 'camera' || key === 'view'))
       this.describeCamera();
-    this.dirty = true;
     this.sharing.clear();
     if (location.hash) {
       const url = new URL(location.href);
       url.hash = '';
       window.history.replaceState(null, '', url);
     }
+    this.paintHistory();
+    this.persist();
   }
   persist() {
     const result = storeDocument(this.artwork.snapshot());
@@ -229,7 +244,6 @@ export class App {
     setText(e.presetName, preset);
     for (const card of e.presetCards.children)
       setAttribute(card, 'aria-current', card.dataset.preset === matched?.id ? 'true' : null);
-    this.paintHistory();
     this.updateBudget();
     this.paintDiagnostics();
     this.describeComposition(preset);
@@ -313,21 +327,20 @@ export class App {
     setText(this.el.diagnostics, `${fps} FPS · ${this.artwork.scene.particleCount} particles`);
     this.fpsFrames = this.fpsElapsed = 0;
   }
-  draw(dt, clear, sync) {
-    if (this.viewport.dpr !== currentDpr()) {
-      this.viewport.sync();
-      clear = true;
-    }
-    if (sync) this.sync();
-    this.artwork.paint(dt, clear);
+  draw(dt, clear) {
+    const resized = this.viewport.apply();
+    this.artwork.paint(dt, clear || resized);
   }
   restart(population) {
     this.artwork.restart(population);
     this.animation.invalidate({ clear: true, sync: true });
   }
   applyPreset(preset) {
-    const entry = this.action('preset ' + preset.label, { parameters: presetValues(preset) });
-    this.restart('full');
+    const entry = this.action(
+      'preset ' + preset.label,
+      { parameters: presetValues(preset) },
+      { restart: true }
+    );
     this.status(preset.label + (entry ? ' applied · Undo available' : ' restarted'), {
       transient: true,
     });
@@ -347,7 +360,8 @@ export class App {
   recenter() {
     if (this.document.view !== '3d') return;
     const { yaw, pitch, zoom } = CAMERA_DEFAULTS;
-    this.action('recenter camera', { camera: { yaw, pitch, zoom } });
+    if (this.action('recenter camera', { camera: { yaw, pitch, zoom } }))
+      this.animation.invalidate({ clear: true });
   }
   status(message, { transient = false } = {}) {
     if (this.destroyed) return;
@@ -368,7 +382,7 @@ export class App {
     else this.commit();
   }
   flushArtwork() {
-    this.viewport.sync();
+    this.viewport.measure();
     this.animation.flush();
   }
   openCapture() {
@@ -449,8 +463,7 @@ export class App {
       reset: () => {
         const document = defaultDocument(systemAppearance());
         if (this.reducedMotion) document.camera.autoOrbit = false;
-        const entry = this.action('Reset document', document);
-        this.restart('full');
+        const entry = this.action('Reset document', document, { restart: true });
         this.status(entry ? 'Document reset · Undo available' : 'Composition restarted', {
           transient: true,
         });
@@ -527,6 +540,7 @@ export class App {
     clearTimeout(this.statusTimer);
     this.statusTimer = null;
     this.animation.destroy();
+    this.panels.destroy();
     this.abort.abort();
     this.capture.destroy();
     this.viewport.destroy();

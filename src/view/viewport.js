@@ -1,12 +1,13 @@
 /**
- * Backing-store density ceiling. Above 2x the extra pixels are barely visible but every
- * full-canvas trail fill and every exported frame pays for them (DPR 3 is 2.25x the pixels).
+ * Backing-store density ceiling. DPR 3 uses 2.25× as many pixels as DPR 2 for each
+ * full-canvas trail fill and each PNG snapshot.
  */
 const MAX_DPR = 2;
+const deviceDpr = () => window.devicePixelRatio || 1;
 
 /** @returns {number} The device pixel ratio the backing store is sized for. */
 export function currentDpr() {
-  return Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  return Math.min(deviceDpr(), MAX_DPR);
 }
 
 /**
@@ -20,7 +21,7 @@ export class Viewport {
   /**
    * @param {HTMLCanvasElement} canvas
    * @param {CanvasRenderingContext2D} ctx
-   * @param {() => void} [onResize] Called after the canvas has been resized.
+   * @param {() => void} [onResize] Request a paint for a pending size change.
    */
   constructor(canvas, ctx, onResize) {
     this.canvas = canvas;
@@ -31,23 +32,28 @@ export class Viewport {
     /** CSS pixels. */
     this.height = 0;
     this.dpr = 1;
+    this.pending = null;
 
-    this.onDprChange = () => this.sync();
-    this.observer = new ResizeObserver(() => this.sync());
+    this.onDprChange = () => this.measure();
+    this.observer = new ResizeObserver(() => this.measure());
     this.observer.observe(canvas);
-    this.sync();
+    this.measure({ notify: false });
+    this.apply();
+  }
+  get needsResize() {
+    return this.pending !== null;
   }
 
   /**
-   * Resize the backing store to match the element's current layout size.
-   * No-ops when nothing changed.
+   * Keep the last painted frame intact until the next paint. Multiple layout
+   * notifications before that paint only replace the pending dimensions.
    *
-   * @returns {boolean} True if the backing store, CSS metrics or DPR changed.
+   * @param {{notify?: boolean}} [options] Omit notification when repainting immediately.
    */
-  sync() {
+  measure({ notify = true } = {}) {
     const rect = this.canvas.getBoundingClientRect();
-    const rawDpr = window.devicePixelRatio || 1;
-    const dpr = currentDpr();
+    const rawDpr = deviceDpr();
+    const dpr = Math.min(rawDpr, MAX_DPR);
     const cssWidth = Math.max(1, Math.round(rect.width));
     const cssHeight = Math.max(1, Math.round(rect.height));
     const pixelWidth = Math.round(cssWidth * dpr);
@@ -68,11 +74,24 @@ export class Viewport {
       this.height === cssHeight &&
       this.dpr === dpr
     ) {
-      return false;
+      this.pending = null;
+      return;
     }
 
-    this.canvas.width = pixelWidth;
-    this.canvas.height = pixelHeight;
+    const scheduled = this.needsResize;
+    this.pending = { cssWidth, cssHeight, pixelWidth, pixelHeight, dpr };
+    if (notify && !scheduled) this.onResize?.();
+  }
+
+  /** Apply the measured size immediately before painting. Resizing erases all pixels. */
+  apply() {
+    // A paint can precede the resolution media query's change event.
+    if (this.rawDpr !== deviceDpr()) this.measure({ notify: false });
+    if (!this.pending) return false;
+    const { cssWidth, cssHeight, pixelWidth, pixelHeight, dpr } = this.pending;
+    this.pending = null;
+    if (this.canvas.width !== pixelWidth) this.canvas.width = pixelWidth;
+    if (this.canvas.height !== pixelHeight) this.canvas.height = pixelHeight;
     this.width = cssWidth;
     this.height = cssHeight;
     this.dpr = dpr;
@@ -80,7 +99,6 @@ export class Viewport {
     // Resizing the backing store resets all context state, so the transform must be
     // reapplied here rather than once at startup.
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.onResize?.();
     return true;
   }
 

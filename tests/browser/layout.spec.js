@@ -1,4 +1,13 @@
-import { test, expect, openEditor, editPanel, more, numeric, storedDocument } from './helpers.js';
+import {
+  test,
+  expect,
+  openEditor,
+  editPanel,
+  more,
+  numeric,
+  storedDocument,
+  INTERACTION_LINK,
+} from './helpers.js';
 
 function measureLayout() {
   const rect = (selector) => {
@@ -7,7 +16,6 @@ function measureLayout() {
       .getBoundingClientRect();
     return { x, y, width, height, bottom };
   };
-  const canvas = document.getElementById('canvas');
   const targets = [
     ...document.querySelectorAll(
       '#topBar button, #moreMenu summary, #bottomBar button, .panel__head button, .panel__tabs button, .essentials input, .essentials button'
@@ -23,7 +31,6 @@ function measureLayout() {
     tabs: rect('.panel__tabs'),
     body: rect('.panel__body'),
     secondControl: rect('.essentials .control:nth-child(2)'),
-    pixels: [canvas.width, canvas.height],
     smallestTarget: Math.min(
       ...targets.flatMap((field) => [field.offsetWidth, field.offsetHeight])
     ),
@@ -34,11 +41,26 @@ function measureLayout() {
   };
 }
 
+async function expectSurfaceSize(page, dpr = 1) {
+  const canvas = page.locator('#canvas');
+  await expect
+    .poll(() =>
+      canvas.evaluate((element, dpr) => {
+        const { width, height } = element.getBoundingClientRect();
+        return (
+          element.width === Math.round(width) * dpr && element.height === Math.round(height) * dpr
+        );
+      }, dpr)
+    )
+    .toBe(true);
+}
+
 for (const viewport of [
   { width: 1280, height: 800 },
   { width: 390, height: 844 },
   { width: 844, height: 390 },
   { width: 768, height: 1024 },
+  { width: 960, height: 640 },
 ]) {
   test(`actual artwork surface fits ${viewport.width}×${viewport.height}`, async ({
     page,
@@ -46,11 +68,13 @@ for (const viewport of [
     await page.setViewportSize(viewport);
     await openEditor(page);
     await editPanel(page);
-    const side = viewport.width >= 1024 || (viewport.width >= 720 && viewport.height <= 500);
+    const side =
+      viewport.width >= 1024 || (viewport.width >= 720 && viewport.width > viewport.height);
     let bounds;
     for (const theme of ['dark', 'light']) {
       if (theme === 'light') await more(page, 'themeButton');
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await expectSurfaceSize(page);
       bounds = await page.evaluate(measureLayout);
       for (const box of [bounds.art, bounds.panel, bounds.top, bounds.bottom]) {
         expect(box.x).toBeGreaterThanOrEqual(0);
@@ -62,7 +86,14 @@ for (const viewport of [
       }
       if (side) expect(bounds.panel.x + bounds.panel.width).toBeLessThanOrEqual(bounds.art.x);
       else expect(bounds.art.y + bounds.art.height).toBeLessThanOrEqual(bounds.panel.y + 1);
-      expect(bounds.pixels).toEqual([Math.round(bounds.art.width), Math.round(bounds.art.height)]);
+
+      // The bar shares the composition's axis once it fits beside the inspector.
+      if (viewport.width >= 1024)
+        expect(
+          Math.abs(
+            bounds.bottom.x + bounds.bottom.width / 2 - (bounds.art.x + bounds.art.width / 2)
+          )
+        ).toBeLessThan(1);
       expect(bounds.smallestTarget).toBeGreaterThanOrEqual(44);
       expect(Math.max(...bounds.fieldPositions) - Math.min(...bounds.fieldPositions)).toBeLessThan(
         1
@@ -79,6 +110,12 @@ for (const viewport of [
         path: testInfo.outputPath(`${viewport.width}x${viewport.height}-${theme}.png`),
       });
     }
+    const bar = page.locator('#bottomBar');
+    const before = await bar.boundingBox();
+    await page.locator('#playButton').click();
+    await expect(page.locator('#playButton')).toHaveText('Pause');
+    expect(await bar.boundingBox()).toEqual(before);
+    await page.locator('#playButton').click();
     await page.locator('#moreMenu summary').click();
     const menu = await page.locator('.menu__body').boundingBox();
     expect(menu.y + menu.height).toBeLessThanOrEqual(viewport.height + 1);
@@ -186,6 +223,14 @@ test('performance readout and composition summary remain useful outside Help wit
   await expect(summary).toContainText('Paused');
   await page.keyboard.press('h');
   await expect(diagnostics).toBeHidden();
+  // The bare artwork still confirms shortcut actions, and Show controls recedes when idle.
+  await page.keyboard.press('r');
+  await expect(page.locator('#statusLine')).toBeVisible();
+  await expect(page.locator('#statusLine')).toHaveText(/Variation created|Unchanged/);
+  const show = page.locator('#showUiButton');
+  await expect(show).toHaveAttribute('data-idle', '');
+  await page.mouse.move(5, 5);
+  await expect(show).not.toHaveAttribute('data-idle');
   await page.locator('#showUiButton').click();
   await expect(diagnostics).toBeVisible();
 });
@@ -316,36 +361,60 @@ test('dialogs contain focus; typing and native activation retain their meaning',
   await expect(page.locator('#panel')).toBeVisible();
 });
 
-test('DPR and resize follow the actual surface', async ({ browser }) => {
-  const context = await browser.newContext({
-    viewport: { width: 640, height: 560 },
-    deviceScaleFactor: 2,
-    reducedMotion: 'reduce',
+test('resizing never exposes an erased paused frame and immediate Capture uses the final size', async ({
+  page,
+}) => {
+  await openEditor(page, INTERACTION_LINK + '&appearance=light');
+  const result = await page.locator('#canvas').evaluate(async (canvas) => {
+    const context = canvas.getContext('2d');
+    // Resizing an opaque canvas resets its pixels to black. The light scene has white corners.
+    const corner = () => context.getImageData(0, 0, 1, 1).data[0];
+    const samples = [];
+    const observer = new ResizeObserver(() => samples.push(corner()));
+    observer.observe(canvas);
+    for (const width of [620, 560, 500]) {
+      canvas.style.width = width + 'px';
+      await new Promise(requestAnimationFrame);
+    }
+    await new Promise(requestAnimationFrame);
+    observer.disconnect();
+    const paintedWidth = canvas.width;
+    canvas.style.width = '480px';
+    document.getElementById('captureButton').click();
+    return { samples, paintedWidth, captured: corner(), height: canvas.height };
   });
-  try {
-    const page = await context.newPage();
+  expect(result.samples.length).toBeGreaterThan(1);
+  expect(new Set(result.samples)).toEqual(new Set([255]));
+  expect(result.paintedWidth).toBe(500);
+  expect(result.captured).toBe(255);
+  await expect(page.locator('#captureSummary')).toHaveText(`480 × ${result.height} · native PNG`);
+});
+
+test('opening and closing the panel before paint preserves the exact paused pixels', async ({
+  page,
+}) => {
+  await openEditor(page);
+  const unchanged = await page.locator('#canvas').evaluate(async (canvas) => {
+    const ctx = canvas.getContext('2d');
+    const pixels = () => ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const before = pixels();
+    const toggle = document.getElementById('panelToggle');
+    toggle.click();
+    toggle.click();
+    document.getElementById('captureButton').click();
+    await new Promise(requestAnimationFrame);
+    const after = pixels();
+    return before.length === after.length && after.every((value, i) => value === before[i]);
+  });
+  expect(unchanged).toBe(true);
+});
+
+test.describe('HiDPI', () => {
+  test.use({ viewport: { width: 640, height: 560 }, deviceScaleFactor: 2 });
+  test('DPR and resize follow the actual surface', async ({ page }) => {
     await openEditor(page);
-    const measure = () =>
-      page.locator('#canvas').evaluate((c) => ({
-        width: c.width,
-        height: c.height,
-        w: Math.round(c.getBoundingClientRect().width * 2),
-        h: Math.round(c.getBoundingClientRect().height * 2),
-      }));
-    await expect
-      .poll(async () => {
-        const m = await measure();
-        return m.width === m.w && m.height === m.h;
-      })
-      .toBe(true);
+    await expectSurfaceSize(page, 2);
     await page.setViewportSize({ width: 720, height: 600 });
-    await expect
-      .poll(async () => {
-        const m = await measure();
-        return m.width === m.w && m.height === m.h;
-      })
-      .toBe(true);
-  } finally {
-    await context.close();
-  }
+    await expectSurfaceSize(page, 2);
+  });
 });

@@ -47,9 +47,20 @@ unit and browser checks before changing that dependency. A deployed `dist/` need
   phase or trail pixels already affected by live previews. **Reset document** restores parameters,
   projection, camera, range and system-aware appearance; preferences and capture choices remain.
 
-The inspector sits beside the artwork on desktop and becomes an expandable bottom sheet on
-smaller screens. **Hide UI** fills the canvas; Show controls or Escape restores the editor.
-On narrow screens, Undo and Redo are also available under More without opening the inspector.
+During playback, slider and camera gestures let existing trails fade naturally. Theme and
+projection changes, recentering, resizing, and scene restarts start with a clean canvas.
+While paused, changes to speed, auto-orbit and spawn interval preserve the displayed frame
+and its trails. Resizing keeps the previous frame visible until the new size is painted.
+
+The inspector sits beside the artwork on desktop and on landscape screens at least 720px
+wide, and becomes an expandable bottom sheet on narrower portrait screens. With the inspector
+open from 1024px, the bottom bar centres on the artwork column. From 720px, Undo and Redo live
+in the bottom bar; on narrower screens they sit in the inspector header and under More.
+**Hide UI** fills the canvas and keeps only the status line, so shortcut actions still confirm.
+Show controls fades after a few idle seconds and reappears on pointer or key input; Show
+controls or Escape restores the editor. More groups its actions and shows character-shortcut
+hints when a hover-capable pointer is present and character shortcuts are enabled. A custom
+particle colour below 3:1 contrast against the background is flagged, never changed.
 Reduced motion opens a complete, paused scene. In that mode, fresh documents disable auto-orbit;
 saved and shared documents preserve the explicit choice for when Play is pressed.
 
@@ -101,6 +112,8 @@ Opening a link restarts the simulation; PNG preserves the exact visual frame.
 
 Documents use `orbital-canvas:document:v2`; preferences use
 `orbital-canvas:preferences:v2`. Earlier versions have no reader or migration.
+If a saved v2 composition contains the former fixed `fadeDuration` value of `1`, opening it
+verifies an exact recovery copy before removing that field from the stored document.
 An unreadable saved composition opens defaults with a diagnostic. Before replacing it
 with a new valid edit, its exact original bytes are retained in a numbered local-storage
 key (`orbital-canvas:document:v2:recovery:1`, etc.); if that preservation fails,
@@ -159,7 +172,8 @@ aspect ratio without upscaling, capped at a 1920px long side and Full HD pixel c
 video dimensions are even; resizing the editor does not resize a running export.
 
 Duration is a positive whole number of seconds, at **24 / 30 / 60 / 120 FPS**, defaulting to
-6 seconds at 30 FPS. The dialog recommends a pixel-frame workload of
+6 seconds at 30 FPS. The dialog validates duration as you type and saves valid changes
+when you commit the field. It recommends a pixel-frame workload of
 `1920 × 1080 × 60 × 30` (at most 120 recommended seconds): full HD recommends 60 seconds
 at 30 FPS, 30 seconds at 60 FPS, or 15 seconds at 120 FPS. Longer exports remain available
 and cancellable. They may reach the actual encoded-payload limit of **60 MiB**, with a
