@@ -27,7 +27,7 @@ export class Sharing {
     if (app.capture.exporting || app.navigating) return;
     app.finishEdit();
     const url = new URL(location.href);
-    url.hash = encodeDocument(app.artwork.snapshot());
+    url.hash = encodeDocument(app.document);
     this.clear();
     app.replaceHash(url);
     const session = app.capture.session;

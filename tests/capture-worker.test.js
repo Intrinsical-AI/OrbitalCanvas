@@ -17,7 +17,11 @@ vi.mock('../src/view/artwork.js', () => ({
     constructor(...args) {
       mocks.artwork(...args);
     }
-    advance = mocks.advance;
+    scene = { time: 0 };
+    advance(dt, ...args) {
+      this.scene.time += dt;
+      mocks.advance(dt, ...args);
+    }
     paint = mocks.paint;
   },
 }));
@@ -34,7 +38,9 @@ const selected = {
 beforeEach(() => {
   vi.resetModules();
   for (const fn of Object.values(mocks)) fn.mockReset();
-  mocks.context.mockReturnValue({});
+  mocks.context.mockImplementation(function () {
+    return { canvas: this };
+  });
   scope = { postMessage: vi.fn() };
   vi.stubGlobal('self', scope);
   vi.stubGlobal(
@@ -45,7 +51,7 @@ beforeEach(() => {
         this.height = height;
       }
       getContext(...args) {
-        return mocks.context(...args);
+        return mocks.context.call(this, ...args);
       }
     }
   );
@@ -57,9 +63,8 @@ beforeEach(() => {
   );
   vi.stubGlobal('VideoFrame', class {});
   mocks.select.mockResolvedValue(selected);
-  mocks.encode.mockImplementation(async ({ renderFrame, onProgress, onPhase }) => {
-    renderFrame(0);
-    renderFrame(1 / 30);
+  mocks.encode.mockImplementation(async ({ frames, onProgress, onPhase }) => {
+    for await (const frame of frames) expect(frame.index).toBeLessThan(2);
     onProgress(1);
     onPhase('finalizing');
     return { buffer: new ArrayBuffer(1), mimeType: 'video/mp4', extension: 'mp4' };
@@ -71,8 +76,8 @@ afterEach(() => {
 });
 const request = () => ({
   type: 'start',
-  document: defaultDocument(),
-  spec: { width: 640, height: 480, fps: 30, duration: 1, format: 'share' },
+  format: 'share',
+  job: { width: 640, height: 480, fps: 30, frameCount: 2, document: defaultDocument() },
 });
 async function run(data = request()) {
   await import('../src/capture/worker.js');
@@ -81,22 +86,30 @@ async function run(data = request()) {
 it('uses an independent artwork, exact selected options and transfers only the finished result', async () => {
   await run();
   expect(mocks.artwork).toHaveBeenCalledOnce();
-  expect(mocks.context).toHaveBeenCalledExactlyOnceWith('2d', {
+  expect(mocks.context).toHaveBeenCalledOnce();
+  expect(mocks.context).toHaveBeenCalledWith('2d', {
     alpha: false,
     willReadFrequently: true,
   });
   expect(mocks.artwork).toHaveBeenCalledWith(
     defaultDocument(),
     mocks.context.mock.results[0].value,
-    { width: 640, height: 480, dpr: 1 }
+    { width: 640, height: 480, dpr: 1 },
+    'full'
   );
-  expect(mocks.advance.mock.calls).toEqual([[0], [1 / 30]]);
+  const [canvas] = mocks.select.mock.calls[0];
+  expect(mocks.context.mock.results[0].value.canvas).toBe(canvas);
+  expect(mocks.encode.mock.calls[0][0].canvas).toBe(canvas);
+  expect(mocks.advance.mock.calls).toEqual([
+    [0, false, true],
+    [1 / 30, false, true],
+  ]);
   expect(mocks.paint.mock.calls).toEqual([
-    [0, true],
-    [1 / 30, false],
+    [0, true, expect.objectContaining({ edgePeriod: 0, time: 0 })],
+    [1 / 30, false, expect.objectContaining({ edgePeriod: 0, time: 1 / 30 })],
   ]);
   expect(mocks.encode).toHaveBeenCalledWith(
-    expect.objectContaining({ encoding: selected, fps: 30, duration: 1 })
+    expect.objectContaining({ encoding: selected, fps: 30, frameCount: 2 })
   );
   const [message, transfer] = scope.postMessage.mock.calls.at(-1);
   expect(message).toMatchObject({
@@ -137,7 +150,7 @@ it('reports missing worker rendering context', async () => {
   expect(scope.postMessage).toHaveBeenLastCalledWith(
     expect.objectContaining({
       type: 'error',
-      message: expect.stringContaining('canvas rendering'),
+      message: expect.stringContaining('Canvas rendering'),
     }),
     []
   );
@@ -169,9 +182,17 @@ it('reports encode failures without attempting a different strategy', async () =
 });
 it('rejects invalid spec before allocating and ignores a second start', async () => {
   const data = request();
-  data.spec.duration = 0;
+  data.job.frameCount = 0;
   await run(data);
   await scope.onmessage({ data: request() });
   expect(scope.postMessage).toHaveBeenCalledOnce();
   expect(mocks.select).not.toHaveBeenCalled();
+});
+
+it('rejects isolated video layers before allocating a surface', async () => {
+  const data = request();
+  data.job.layers = ['particles'];
+  await run(data);
+  expect(scope.postMessage.mock.calls[0][0].message).toContain('composite');
+  expect(mocks.context).not.toHaveBeenCalled();
 });

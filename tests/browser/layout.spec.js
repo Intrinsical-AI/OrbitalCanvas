@@ -18,7 +18,7 @@ function measureLayout() {
   };
   const targets = [
     ...document.querySelectorAll(
-      '#topBar button, #moreMenu summary, #bottomBar button, .panel__head button, .panel__tabs button, .essentials input, .essentials button'
+      '#topBar button, #moreMenu summary, #bottomBar button, .panel__head button, .essentials input, .essentials button'
     ),
   ].filter((field) => field.getClientRects().length);
   const numbers = [...document.querySelectorAll('.essentials .control__value')];
@@ -28,7 +28,6 @@ function measureLayout() {
     top: rect('#topBar'),
     bottom: rect('#bottomBar'),
     head: rect('.panel__head'),
-    tabs: rect('.panel__tabs'),
     body: rect('.panel__body'),
     firstSlider: rect('#numPointsControl'),
     secondSlider: rect('#planeAngleControl'),
@@ -114,7 +113,7 @@ for (const viewport of [
       );
       expect(bounds.editFill).not.toBe(bounds.captureFill);
       if (viewport.height <= 500) {
-        expect(bounds.head.y).toBeCloseTo(bounds.tabs.y, 0);
+        expect(bounds.head.bottom).toBeLessThanOrEqual(bounds.body.y);
         const lastVisibleSlider = viewport.height >= 375 ? bounds.secondSlider : bounds.firstSlider;
         expect(lastVisibleSlider.bottom).toBeLessThanOrEqual(bounds.body.bottom);
         expect(bounds.art.width).toBeGreaterThanOrEqual(200);
@@ -203,7 +202,7 @@ test('compact landscape keeps scroll, keyboard access and history on rotation', 
   await page.locator('#expandButton').click();
   await page.setViewportSize({ width: 568, height: 320 });
   await expect(page.locator('#expandButton')).toBeHidden();
-  await expect(page.locator('#editTab')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#panelToggle')).toHaveAttribute('aria-expanded', 'true');
   await numeric(page, 'Trail length', 0.6);
   await expect(page.locator('#trailHalfLifeControl')).toBeFocused();
   expect((await storedDocument(page)).parameters.trailHalfLife).toBe(0.6);
@@ -218,7 +217,7 @@ test('compact landscape keeps scroll, keyboard access and history on rotation', 
   await page.setViewportSize({ width: 320, height: 568 });
   await expect(page.locator('#expandButton')).toBeVisible();
   await expect(page.locator('#expandButton')).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.locator('#editTab')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#panelToggle')).toHaveAttribute('aria-expanded', 'true');
 });
 
 test('compact landscape Capture puts the preview beside the settings', async ({
@@ -296,42 +295,35 @@ test('performance readout and composition summary remain useful outside Help wit
   await expect(diagnostics).toBeVisible();
 });
 
-test('tab selection, focus and exterior buttons describe the same inspector page', async ({
+test('one bar navigates the inspector and restores focus to the active opener', async ({
   page,
 }) => {
   await openEditor(page);
-  const opener = page
-    .getByRole('group', { name: 'Editor actions' })
-    .getByRole('button', { name: 'Presets' });
-  await opener.click();
-  const presets = page.getByRole('tab', { name: 'Presets' });
-  const edit = page.getByRole('tab', { name: 'Edit' });
-  await expect(presets).toBeFocused();
-  await expect(opener).toHaveAttribute('aria-controls', 'explorePage');
-  await presets.press('ArrowRight');
-  await expect(edit).toBeFocused();
-  await expect(edit).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('tabpanel', { name: 'Edit' })).toBeVisible();
-  await expect(opener).toHaveAttribute('aria-expanded', 'false');
-  await edit.press('Home');
-  await expect(presets).toBeFocused();
-  await presets.press('ArrowLeft');
-  await expect(edit).toBeFocused();
-  await edit.press('ArrowRight');
-  await presets.press('End');
-  await expect(edit).toBeFocused();
-  await edit.press('Tab');
-  await expect(page.getByRole('tabpanel', { name: 'Edit' }).locator(':focus')).toHaveCount(1);
+  const bar = page.getByRole('group', { name: 'Editor actions' });
+  const presets = bar.getByRole('button', { name: 'Presets' });
+  const edit = bar.getByRole('button', { name: 'Edit' });
+  const inspector = page.getByRole('complementary', { name: 'Composition inspector' });
+  const body = page.locator('#panelBody');
+  await presets.press('Enter');
+  await expect(body).toBeFocused();
+  await expect(presets).toHaveAttribute('aria-controls', 'explorePage');
+  await expect(presets).toHaveAttribute('aria-expanded', 'true');
+  await expect(inspector.getByRole('heading', { name: 'Presets' })).toBeVisible();
+  await expect(inspector.getByRole('tab')).toHaveCount(0);
+
+  await edit.press('Enter');
+  await expect(body).toBeFocused();
+  await expect(edit).toHaveAttribute('aria-expanded', 'true');
+  await expect(presets).toHaveAttribute('aria-expanded', 'false');
+  await expect(inspector.getByRole('heading', { name: 'Edit' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(opener).toBeFocused();
-  await opener.click();
-  await edit.click();
-  const editOpener = page
-    .getByRole('group', { name: 'Editor actions' })
-    .getByRole('button', { name: 'Edit' });
-  await editOpener.click();
-  await expect(page.getByRole('complementary', { name: 'Composition inspector' })).toBeHidden();
-  await expect(editOpener).toBeFocused();
+  await expect(edit).toBeFocused();
+  await expect(inspector).toBeHidden();
+
+  await presets.click();
+  await presets.click();
+  await expect(inspector).toBeHidden();
+  await expect(presets).toBeFocused();
 });
 
 test('inspector restores each page scroll position and preserves access to history controls', async ({
@@ -341,8 +333,8 @@ test('inspector restores each page scroll position and preserves access to histo
   await openEditor(page);
   await editPanel(page);
   const inspector = page.getByRole('complementary', { name: 'Composition inspector' });
-  const edit = page.getByRole('tab', { name: 'Edit' });
-  const presets = page.getByRole('tab', { name: 'Presets' });
+  const edit = page.locator('#panelToggle');
+  const presets = page.locator('#presetsButton');
   const body = page.locator('#panelBody');
   await numeric(page, 'Particle size', 4);
   const undo = inspector.getByRole('button', { name: 'Undo', exact: true });
@@ -359,13 +351,13 @@ test('inspector restores each page scroll position and preserves access to histo
     return element.scrollTop;
   });
   expect(scroll).toBeGreaterThan(0);
-  await edit.press('ArrowLeft');
+  await presets.click();
   await expect(body).toHaveJSProperty('scrollTop', 0);
-  await presets.press('ArrowRight');
+  await edit.click();
   await expect(body).toHaveJSProperty('scrollTop', scroll);
-  await edit.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await body.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
   await expect(inspector).toBeVisible();
-  await edit.press('Escape');
+  await body.press('Escape');
   await expect(inspector).toBeHidden();
   await editPanel(page);
   await expect(body).toHaveJSProperty('scrollTop', scroll);

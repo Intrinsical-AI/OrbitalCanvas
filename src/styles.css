@@ -108,9 +108,14 @@ button:hover,
 summary:hover {
   border-color: var(--ink);
 }
-button:disabled {
+button:disabled,
+input:disabled,
+select:disabled {
   cursor: default;
   opacity: 0.45;
+}
+.control:has(> .control__head > input:disabled) .control__label {
+  opacity: 0.55;
 }
 .icon {
   display: block;
@@ -124,7 +129,6 @@ button:disabled {
   stroke-linejoin: round;
 }
 button[aria-pressed='true'],
-button[aria-selected='true'],
 .preset-card[aria-current='true'],
 button[aria-expanded='true'] {
   border-color: var(--ink);
@@ -151,6 +155,7 @@ button:focus-visible,
 summary:focus-visible,
 input:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 3px;
@@ -222,7 +227,9 @@ body[data-panel='hidden'] .workspace {
 }
 #canvas[data-view='2d'] {
   cursor: default;
+  touch-action: auto;
 }
+.panel__body:focus-visible,
 #canvas:focus-visible {
   outline: 1px solid var(--ink);
   outline-offset: -3px;
@@ -263,8 +270,33 @@ body[data-panel='hidden'] .workspace {
   border-radius: 0;
   font: 12px var(--mono);
 }
-.segmented button + button {
+#viewToggle button + button {
   border-left: 0;
+}
+#shapeControl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+#shapeControl button {
+  padding-inline: 4px;
+}
+#flightFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+#flightFields .field {
+  margin: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+#flightFields input {
+  min-width: 0;
+  padding-inline: 8px;
+}
+#flightFields .field:last-of-type,
+#flightFields .note {
+  grid-column: 1 / -1;
 }
 .menu {
   position: relative;
@@ -321,7 +353,7 @@ body[data-panel='hidden'] .workspace {
   color: var(--muted);
 }
 /* Hints only where a keyboard is likely and character shortcuts are enabled. */
-body:has(#shortcutsEnabled:not(:checked)) .menu kbd {
+body:has(#shortcutsEnabled:not(:checked)) :is(.menu kbd, .flight-keys) {
   display: none;
 }
 .mobile-action {
@@ -374,7 +406,7 @@ body:has(#shortcutsEnabled:not(:checked)) .menu kbd {
 #shareLink {
   font: 12px var(--mono);
 }
-/* Over the bare artwork, keep only transient feedback (e.g. Variation, PNG saved). */
+/* Over the bare artwork, keep transient feedback visible. */
 body[data-panel='hidden'] .messages {
   top: var(--edge-top);
   bottom: auto;
@@ -427,15 +459,6 @@ body[data-panel='hidden'] .messages > :not(#statusLine) {
   min-width: 44px;
   padding: 4px 8px;
 }
-.panel__tabs {
-  display: flex;
-  gap: 8px;
-  padding: 0 12px 8px;
-  border-bottom: 1px solid var(--line);
-}
-.panel__tabs button {
-  flex: 1;
-}
 .panel__body {
   min-height: 0;
   flex: 1;
@@ -443,6 +466,7 @@ body[data-panel='hidden'] .messages > :not(#statusLine) {
   overscroll-behavior: contain;
   padding: 12px;
   scrollbar-width: thin;
+  border-top: 1px solid var(--line);
 }
 .eyebrow {
   margin-bottom: 8px;
@@ -662,9 +686,10 @@ input[type='checkbox']:checked {
 }
 .capture-preview canvas {
   display: block;
-  width: 100%;
+  width: min(100%, calc(55dvh * var(--preview-ratio, 1)));
   height: auto;
   max-height: 55dvh;
+  margin-inline: auto;
   object-fit: contain;
   background: var(--void);
   border: 1px solid var(--line);
@@ -673,6 +698,24 @@ input[type='checkbox']:checked {
   display: block;
   width: 100%;
   margin: 10px 0;
+}
+#copyRenderJob {
+  width: 100%;
+}
+#renderJobText {
+  width: 100%;
+  resize: vertical;
+  font: 12px/1.5 var(--mono);
+  color: inherit;
+  background: var(--void);
+  border: 1px solid var(--field-border);
+  padding: 8px;
+}
+.duration-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 progress {
   width: 100%;
@@ -684,7 +727,8 @@ progress {
   overflow-wrap: anywhere;
 }
 #exportStatus,
-#captureShareStatus {
+#captureShareStatus,
+#renderJobStatus {
   font: 12px/1.5 var(--mono);
   overflow-wrap: anywhere;
 }
@@ -799,6 +843,7 @@ progress {
     gap: 12px;
   }
   .capture-preview canvas {
+    width: min(100%, calc(25dvh * var(--preview-ratio, 1)));
     max-height: 25dvh;
   }
   .dialog {
@@ -815,34 +860,10 @@ progress {
   .bottom-bar {
     padding-block: 4px;
   }
-  .panel {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
   .panel__head {
     padding: 4px;
   }
-  .panel__head h2 {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  .panel__tabs {
-    padding: 4px;
-    gap: 4px;
-    border-bottom: 0;
-  }
-  .panel__tabs button {
-    min-width: 44px;
-    padding: 4px;
-  }
   .panel__body {
-    grid-column: 1 / -1;
-    border-top: 1px solid var(--line);
     padding-block: 6px;
   }
   .control {
@@ -867,6 +888,7 @@ progress {
     align-self: start;
   }
   .capture-preview canvas {
+    width: min(100%, calc(40dvh * var(--preview-ratio, 1)));
     max-height: 40dvh;
   }
 }

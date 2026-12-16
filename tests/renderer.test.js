@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { renderFrames } from '../src/capture/render-frames.js';
 import { Scene } from '../src/core/scene.js';
 import { Camera, orbitPatch } from '../src/view/camera.js';
 import { defaultDocument, validateDocument } from '../src/model/document.js';
@@ -36,6 +37,7 @@ function fakeContext() {
     save() {},
     restore() {},
     beginPath() {},
+    closePath() {},
     setTransform(...args) {
       calls.transforms.push(args);
     },
@@ -518,4 +520,230 @@ describe('Renderer', () => {
       expect(ctx.calls.arc[0][2]).toBeCloseTo(size * (0.7 + 0.28 * z), 12);
     }
   });
+});
+
+describe('Directed rendering', () => {
+  const make = () => {
+    const document = validateDocument({
+      ...defaultDocument(),
+      view: '2d',
+      rangeMode: 'experimental',
+      parameters: { shape: 'disc', spawnMode: 'static', ringCount: 1, numPoints: 144 },
+    });
+    const ctx = fakeContext();
+    return { artwork: new Artwork(document, ctx, viewport), document, ctx };
+  };
+
+  it('changes the automatic pattern exactly at a supplied period boundary', () => {
+    const { artwork, document } = make();
+    document.parameters.edgeFrequency = 200;
+    for (let frame = 0; frame < 12; frame++) artwork.advance(1 / 60);
+    const automatic = fakeContext();
+    artwork.paint(0, true, { targets: { edges: automatic }, edgePeriod: 1 });
+    const directed = fakeContext();
+    artwork.paint(0, true, { targets: { edges: directed }, edgeStride: 6 });
+    expect(automatic.calls.lineTo).toEqual(directed.calls.lineTo);
+    expect(automatic.calls.lineTo).toHaveLength(144);
+  });
+
+  it('uses the supplied point order for chords without advancing time or changing particle color', () => {
+    const { artwork } = make();
+    const points = Array.from({ length: 144 }, (_, i) => ({
+      id: String(1000 - i),
+      x: i / 144,
+      y: 0,
+      z: 0,
+      opacity: 1,
+    }));
+    const holes = [{ id: 'hidden', x: 0, y: 100, z: 0, opacity: 0 }];
+    for (const stride of [1, 16, 8, 55]) {
+      const particles = fakeContext();
+      const edges = fakeContext();
+      const background = fakeContext();
+      artwork.paint(0, true, {
+        edgeStride: stride,
+        points: [...holes, ...points],
+        targets: { particles, edges, background },
+      });
+      const centers = particles.calls.arc.map(([x, y]) => [x, y]);
+      expect(edges.calls.moveTo).toEqual(centers);
+      expect(edges.calls.lineTo).toEqual(centers.slice(stride).concat(centers.slice(0, stride)));
+      expect(particles.calls.fillStyle.at(-1)).toBe('#ffffff');
+      expect(particles.calls.stroke).toBe(0);
+      expect(edges.calls.fill).toBe(0);
+      expect(edges.calls.fillRectComposite).toEqual(['destination-out']);
+      expect(background.calls.arc).toEqual([]);
+      expect(background.calls.fillRectComposite).toEqual(['source-over']);
+      expect(artwork.scene.time).toBe(0);
+    }
+  });
+
+  it('projects once across the composite and both transparent geometry passes', () => {
+    const { artwork } = make();
+    const inputs = [];
+    const project = artwork.projector.project;
+    artwork.projector.project = (point, slot) => {
+      inputs.push(point.x);
+      return project(point, slot);
+    };
+    const composite = fakeContext();
+    const particles = fakeContext();
+    const edges = fakeContext();
+    artwork.paint(1 / 60, false, {
+      targets: { composite, particles, edges },
+      edges: false,
+    });
+    expect(inputs).toHaveLength(144);
+    expect(composite.calls.arc).toEqual(particles.calls.arc);
+    expect(edges.calls.stroke).toBe(0);
+    expect(edges.calls.fillRectComposite).toEqual([]);
+    artwork.paint(1 / 60, false, {
+      targets: { composite, particles, edges },
+      edges: false,
+    });
+    expect(edges.calls.fillRectComposite).toEqual(['destination-out']);
+  });
+
+  it('accumulates sub-byte transparent fades separately on byte-backed targets', () => {
+    const { artwork, document } = make();
+    const particles = fakeContext();
+    const edges = fakeContext();
+    document.parameters.trailHalfLife = 3;
+    for (let frame = 0; frame < 60; frame++) {
+      artwork.paint(1 / 120, false, {
+        targets: frame < 30 ? { particles } : { particles, edges },
+        particles: false,
+        edges: false,
+      });
+    }
+    expect(particles.calls.fillRectAlpha).toEqual([]);
+    expect(edges.calls.fillRectAlpha).toEqual([]);
+    for (let frame = 60; frame < 360; frame++) {
+      artwork.paint(1 / 120, false, {
+        targets: { particles, edges },
+        particles: false,
+        edges: false,
+      });
+    }
+    const remaining = ({ calls }) => calls.fillRectAlpha.reduce((a, erase) => a * (1 - erase), 1);
+    expect(remaining(particles)).toBeCloseTo(0.5, 1);
+    expect(remaining(edges)).toBeGreaterThan(remaining(particles));
+    expect(edges.calls.fillRectComposite.every((blend) => blend === 'destination-out')).toBe(true);
+  });
+
+  it('validates external identity, opacity and explicit strides', () => {
+    const { artwork } = make();
+    const point = { id: 'sample', x: 0, y: 0, z: 0, opacity: 1 };
+    expect(() => artwork.paint(0, true, { points: [point, point] })).toThrow(/unique/);
+    expect(() => artwork.paint(0, true, { points: [{ ...point, opacity: 2 }] })).toThrow(/opacity/);
+    expect(() => artwork.paint(0, true, { edgeStride: 144 })).toThrow(/edgeStride/);
+  });
+
+  it('fills only an empty automatic chord pass when continuity is enabled', () => {
+    const { artwork, document } = make();
+    const dark = fakeContext();
+    artwork.paint(0, true, { targets: { edges: dark }, edgePeriod: 104 });
+    expect(dark.calls.lineTo).toHaveLength(0);
+
+    const connected = fakeContext();
+    document.parameters.continuousChords = true;
+    artwork.paint(0, true, { targets: { edges: connected }, edgePeriod: 104 });
+    expect(connected.calls.lineTo).toHaveLength(143);
+    const explicit = fakeContext();
+    artwork.paint(0, true, { targets: { edges: explicit }, edgeStride: 3, edgePeriod: 104 });
+    expect(explicit.calls.lineTo).toHaveLength(144);
+
+    const hidden = fakeContext();
+    document.parameters.chordAlpha = 0;
+    artwork.paint(0, true, { targets: { edges: hidden }, edgePeriod: 104 });
+    expect(hidden.calls.lineTo).toHaveLength(0);
+  });
+
+  it.each([
+    ['triangle', 2, 1, 0],
+    ['square', 3, 1, 0],
+    ['diamond', 3, 1, 0],
+    ['wireframe', 30, 0, 1],
+  ])('draws the %s on a particles-only layer', (shape, lines, fills, strokes) => {
+    const { artwork, document, ctx } = make();
+    document.parameters.shape = shape;
+    const points = [{ id: 'point', x: 0, y: 0, z: 0, opacity: 1 }];
+    artwork.paint(0, true, { points, targets: { particles: ctx } });
+    expect(ctx.calls.lineTo).toHaveLength(lines);
+    expect(ctx.calls.fill).toBe(fills);
+    expect(ctx.calls.stroke).toBe(strokes);
+  });
+});
+
+describe('Exported chord periods', () => {
+  it.each([
+    [144, 200, 1829],
+    [72, 200, 1829],
+    [144, 500, 1829],
+    [72, 3500, 1829],
+    [144, 1900, 1939],
+  ])(
+    'draws the expected edges for %i points every %i ms',
+    async (numPoints, edgeFrequency, frameCount) => {
+      const fps = 60;
+      const framesPerPeriod = (edgeFrequency / 1000) * fps;
+      const ctx = fakeContext();
+      const document = validateDocument({
+        ...defaultDocument(),
+        view: '2d',
+        rangeMode: 'experimental',
+        parameters: {
+          shape: 'disc',
+          spawnMode: 'static',
+          ringCount: 1,
+          numPoints,
+          speed: 0,
+          edgeFrequency,
+        },
+      });
+      let vertices;
+      // The positions are static. Only the integer frame at which the stride changes matters.
+      const direct = (frame) => {
+        if (frame.index === 0) {
+          const scale = 720 / (2 * 1.12);
+          vertices = frame.points.map(({ x, y }) => [360 + x * scale, 360 - y * scale]);
+        }
+      };
+      vi.stubGlobal(
+        'OffscreenCanvas',
+        class {
+          getContext() {
+            return ctx;
+          }
+        }
+      );
+      try {
+        let count = 0;
+        for await (const frame of renderFrames(
+          { document, width: 720, height: 720, fps, frameCount, layers: ['edges'] },
+          direct
+        )) {
+          expect(frame.index).toBe(count++);
+          const period = Math.floor(frame.index / framesPerPeriod);
+          const stride =
+            (Math.floor((Math.abs(Math.sin(period / 10)) * numPoints) / 3) + 1 + period) %
+            numPoints;
+          expect(ctx.calls.lineTo).toHaveLength(stride ? numPoints : 0);
+          if (stride) {
+            const mismatch = ctx.calls.lineTo.findIndex(([x, y], i) => {
+              const [ax, ay] = ctx.calls.moveTo[i];
+              const [fromX, fromY] = vertices[i];
+              const [toX, toY] = vertices[(i + stride) % numPoints];
+              return x !== toX || y !== toY || ax !== fromX || ay !== fromY;
+            });
+            expect(mismatch, `stride ${stride} on frame ${frame.index}`).toBe(-1);
+          }
+          Object.assign(ctx.calls, fakeContext().calls);
+        }
+        expect(count).toBe(frameCount);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 });

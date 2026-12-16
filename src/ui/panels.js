@@ -1,9 +1,9 @@
-import { setAttribute, setProperty } from './dom.js';
+import { setAttribute, setText } from './dom.js';
 
 // With the UI hidden, Show controls recedes after this long without pointer or key input.
 const IDLE_DELAY = 2500;
 
-/** Owns inspector visibility, tab selection, scroll and focus restoration. */
+/** Owns inspector visibility, page selection, scroll and focus restoration. */
 export class Panels {
   constructor(doc, el, viewport, { onHide, canToggle }) {
     this.doc = doc;
@@ -13,7 +13,6 @@ export class Panels {
     this.canToggle = canToggle;
     this.state = 'closed';
     this.scroll = new Map();
-    this.opener = null;
     this.idleTimer = null;
   }
   set(state) {
@@ -33,13 +32,7 @@ export class Panels {
     e.panel.hidden = !open;
     e.explorePage.hidden = state !== 'explore';
     e.editPage.hidden = state !== 'edit';
-    for (const [page, tab] of [
-      ['explore', e.exploreTab],
-      ['edit', e.editTab],
-    ]) {
-      setAttribute(tab, 'aria-selected', String(state === page));
-      setProperty(tab, 'tabIndex', state === page ? 0 : -1);
-    }
+    setText(e.inspectorTitle, state === 'explore' ? 'Presets' : 'Edit');
     setAttribute(e.panelToggle, 'aria-expanded', String(state === 'edit'));
     setAttribute(e.presetsButton, 'aria-expanded', String(state === 'explore'));
     e.showUiButton.hidden = !hidden;
@@ -47,18 +40,15 @@ export class Panels {
     this.viewport.measure();
     if (open) e.panelBody.scrollTop = this.scroll.get(state) ?? 0;
   }
-  select(page) {
-    this.set(page);
-    (page === 'edit' ? this.el.editTab : this.el.exploreTab).focus();
-  }
   toggle(page) {
-    this.opener = page === 'edit' ? this.el.panelToggle : this.el.presetsButton;
     if (this.state === page) this.close();
-    else this.select(page);
+    else {
+      this.set(page);
+      this.el.panelBody.focus({ preventScroll: true });
+    }
   }
   close() {
-    const target = this.opener || this.el.panelToggle;
-    this.opener = null;
+    const target = this.state === 'explore' ? this.el.presetsButton : this.el.panelToggle;
     this.set('closed');
     target.focus();
   }
@@ -80,27 +70,6 @@ export class Panels {
     on(e.panelClose, 'click', () => this.close());
     for (const type of ['pointermove', 'pointerdown', 'keydown'])
       on(this.doc, type, () => this.state === 'hidden' && this.wake(), { passive: true });
-    on(e.exploreTab, 'click', () => this.select('explore'));
-    on(e.editTab, 'click', () => this.select('edit'));
-    on(e.editTab.parentElement, 'keydown', (event) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      )
-        return;
-      let page;
-      if (event.key === 'Home') page = 'explore';
-      else if (event.key === 'End') page = 'edit';
-      else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
-        page = event.target === e.editTab ? 'explore' : 'edit';
-      else return;
-      event.preventDefault();
-      this.select(page);
-    });
     on(e.expandButton, 'click', () => {
       const expanded = e.panel.classList.toggle('is-expanded');
       e.expandButton.textContent = expanded ? 'Collapse' : 'Expand';

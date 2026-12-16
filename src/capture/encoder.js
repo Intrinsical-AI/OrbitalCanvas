@@ -141,8 +141,10 @@ const CONTAINER = {
 };
 
 /** Select using the same real-frame pipeline and exact encoder options as the export. */
-export async function selectEncoding(canvas, { fps, format }, onProbeFailure) {
-  for (const codec of format === 'share' ? ['avc'] : CODEC_PREFERENCE) {
+export async function selectEncoding(canvas, { fps, format, container }, onProbeFailure) {
+  const candidates = format === 'share' ? ['avc'] : CODEC_PREFERENCE;
+  for (const codec of candidates) {
+    if (container && CONTAINER[codec].extension !== container) continue;
     for (const profile of codec === 'avc' ? AVC_PROFILE_ORDER : [undefined]) {
       const encoding = { codec, options: encodingOptions(canvas, codec, fps, profile) };
       const reason = await probeFrame(canvas, encoding, fps);
@@ -214,15 +216,31 @@ async function probeFrame(canvas, encoding, fps) {
   }
 }
 
-/** Fixed frame timestamps; the worker owns the clock and cancellation. */
+/**
+ * @typedef {{
+ *   onProgress?: (progress: number) => void,
+ *   onPhase?: (phase: 'probing' | 'encoding' | 'finalizing') => void
+ * }} VideoCallbacks
+ */
+
+/**
+ * The producer retains the current canvas until the encoder finishes reading it.
+ * @param {VideoCallbacks & {
+ *   canvas: HTMLCanvasElement | OffscreenCanvas,
+ *   encoding: NonNullable<Awaited<ReturnType<typeof selectEncoding>>>,
+ *   fps: number,
+ *   frameCount: number,
+ *   frames: AsyncIterable<{index: number, time: number}>
+ * }} request
+ */
 export async function encode({
   canvas,
   encoding,
   fps,
-  duration,
-  renderFrame,
-  onProgress,
-  onPhase,
+  frameCount,
+  frames,
+  onProgress = () => {},
+  onPhase = () => {},
 }) {
   let payloadBytes = 0;
   let sizeError = null;
@@ -234,19 +252,21 @@ export async function encode({
       );
   });
   const { output, target, source } = job;
-  const totalFrames = duration * fps;
   const dt = 1 / fps;
   try {
     output.addVideoTrack(source, { frameRate: fps });
     await output.start();
-    for (let frame = 0; frame < totalFrames; frame++) {
-      renderFrame(frame === 0 ? 0 : dt);
+    let count = 0;
+    for await (const { index, time } of frames) {
+      if (index !== count || count >= frameCount)
+        throw new Error('The rendered frames do not match the capture specification.');
       // Awaiting provides backpressure from the encoder and writer.
-      await source.add(frame * dt, dt);
+      await source.add(time, dt);
       if (job.metadataError) throw job.metadataError;
       if (sizeError) throw sizeError;
-      onProgress((frame + 1) / totalFrames);
+      onProgress(++count / frameCount);
     }
+    if (count !== frameCount) throw new Error('The rendered frame count is incomplete.');
     onPhase('finalizing');
     await output.finalize();
     if (job.metadataError) throw job.metadataError;

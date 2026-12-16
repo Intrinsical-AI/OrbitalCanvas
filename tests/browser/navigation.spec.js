@@ -214,8 +214,8 @@ for (const outcome of ['success', 'failure', 'cancel']) {
   test(`opens the latest configuration after an export ends with ${outcome}`, async ({ page }) => {
     await page.addInitScript(() => {
       window.Worker = class {
-        postMessage({ document }) {
-          window.testExportDocument = document;
+        postMessage({ job }) {
+          window.testExportJob = job;
           window.testFinishExport = (data) => this.onmessage({ data });
         }
         terminate() {
@@ -237,7 +237,7 @@ for (const outcome of ['success', 'failure', 'cancel']) {
     await navigate(page, C);
     await expect(waiting).toHaveText('The new configuration will open after export.');
     await expect(summary(page)).toContainText('12 particles per ring · Paused');
-    expect(await page.evaluate(() => window.testExportDocument.parameters.numPoints)).toBe(12);
+    expect(await page.evaluate(() => window.testExportJob.document.parameters.numPoints)).toBe(12);
 
     if (outcome === 'success') {
       const download = page.waitForEvent('download');
@@ -262,7 +262,7 @@ for (const outcome of ['success', 'failure', 'cancel']) {
     await expect(page).toHaveURL((url) => url.hash === C);
     await expect(notice(page)).toContainText(
       {
-        success: 'Saved orbital-canvas-',
+        success: 'Download started: orbital-canvas-',
         failure: 'Test encode failure',
         cancel: 'Export cancelled.',
       }[outcome]

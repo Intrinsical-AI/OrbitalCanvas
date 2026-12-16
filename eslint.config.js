@@ -3,7 +3,14 @@ import globals from 'globals';
 
 export default [
   {
-    ignores: ['dist/**', 'node_modules/**', 'resources/**'],
+    ignores: [
+      'dist/**',
+      'node_modules/**',
+      'resources/**',
+      'freewill*/**',
+      'output/**',
+      'outputs/**',
+    ],
   },
   js.configs.recommended,
   {

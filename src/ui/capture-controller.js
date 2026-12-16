@@ -4,14 +4,15 @@ import {
   FPS_OPTIONS,
   captureSize,
   recommendedDuration,
-  validDuration,
+  framesFromSeconds,
+  validFrameCount,
   validateCaptureSpec,
 } from '../capture/spec.js';
 import { Artwork } from '../view/artwork.js';
 import { currentDpr } from '../view/viewport.js';
 import { runVideoExport } from '../capture/run.js';
 import { download } from './download.js';
-import { setProperty, setText } from './dom.js';
+import { readNumber, setProperty, setText } from './dom.js';
 
 const FORMAT_LABELS = {
   share: 'MP4 · H.264 for sharing',
@@ -78,8 +79,7 @@ export class CaptureController {
         if (this.destroyed || generation !== this.pngGeneration) return;
         try {
           if (!blob) throw new Error('PNG could not be created. Try again.');
-          download(blob, 'png');
-          report('PNG saved');
+          report('Download started: ' + download(blob, 'png'));
         } catch (error) {
           report(error.message, true);
         }
@@ -93,12 +93,14 @@ export class CaptureController {
     if (e.captureDialog.open) return;
     this.session = { document, png: copyCanvas(canvas), wasRunning };
     this.pngRequest = null;
+    this.clearRenderJob();
     try {
       const saved = this.preferences.capture;
       e.resolutionInput.value = saved.resolution;
       e.videoFormatInput.value = saved.format;
-      e.durationInput.value = String(saved.duration);
       e.fpsInput.value = String(saved.fps);
+      if (Number.isInteger(saved.duration)) this.setDuration('seconds', saved.duration);
+      else this.setDuration('frames', framesFromSeconds(saved.duration, saved.fps));
       e.captureError.textContent = e.exportStatus.textContent = '';
       e.captureDialog.showModal();
       this.prepare();
@@ -110,16 +112,85 @@ export class CaptureController {
   }
   options() {
     const e = this.el;
+    const fps = Number(e.fpsInput.value);
+    const duration = readNumber(e.durationInput);
     return {
       format: e.videoFormatInput.value,
       resolution: e.resolutionInput.value,
-      duration: Number(e.durationInput.value),
-      fps: Number(e.fpsInput.value),
+      frameCount: e.durationUnit.value === 'frames' ? duration : framesFromSeconds(duration, fps),
+      fps,
     };
+  }
+  setDuration(unit, value) {
+    const { durationInput, durationUnit, durationLabel } = this.el;
+    const frames = unit === 'frames';
+    durationUnit.value = unit;
+    setText(durationLabel, frames ? 'Duration (frames)' : 'Duration (s)');
+    durationInput.step = frames ? '1' : 'any';
+    durationInput.min = frames ? '1' : '0';
+    durationInput.inputMode = frames ? 'numeric' : 'decimal';
+    if (Number.isFinite(value)) durationInput.value = String(value);
+  }
+  switchDurationUnit() {
+    const { durationInput, durationUnit, fpsInput } = this.el;
+    const value = readNumber(durationInput);
+    const fps = Number(fpsInput.value);
+    if (durationUnit.value === 'seconds') this.setDuration('seconds', value / fps);
+    else {
+      const count = framesFromSeconds(value, fps);
+      if (Number.isFinite(value) && !validFrameCount(count)) this.setDuration('seconds');
+      else this.setDuration('frames', count);
+    }
+  }
+  showFrameChoices(fps, show) {
+    const e = this.el;
+    const frames = show ? readNumber(e.durationInput) * fps : NaN;
+    const update = (button, count) => {
+      const valid = validFrameCount(count);
+      button.hidden = !valid;
+      if (valid) {
+        button.value = String(count);
+        const seconds = count % fps === 0 ? count / fps : `${count}/${fps}`;
+        setText(button, `Use ${count} ${count === 1 ? 'frame' : 'frames'} · ${seconds} s`);
+      }
+      return valid;
+    };
+    const below = update(e.shorterDuration, Math.floor(frames));
+    const above = update(e.longerDuration, Math.ceil(frames));
+    e.durationChoices.hidden = !below && !above;
+  }
+  clearRenderJob() {
+    const e = this.el;
+    this.copyRequest = null;
+    setText(e.renderJobStatus, '');
+    e.renderJobFallback.hidden = true;
+    e.renderJobText.value = '';
+  }
+  async copyRenderJob() {
+    const e = this.el;
+    if (!this.renderJob || this.exporting) return;
+    const json = JSON.stringify(this.renderJob, null, 2);
+    const hadFocus = document.activeElement === e.copyRenderJob;
+    this.clearRenderJob();
+    const request = (this.copyRequest = Symbol());
+    try {
+      await navigator.clipboard.writeText(json);
+      if (request === this.copyRequest) setText(e.renderJobStatus, 'Render job copied');
+    } catch {
+      if (request !== this.copyRequest) return;
+      e.renderJobText.value = json;
+      e.renderJobFallback.hidden = false;
+      setText(e.renderJobStatus, 'Clipboard unavailable. Copy the JSON from the field below.');
+      if (hadFocus && document.activeElement === e.copyRenderJob) {
+        e.renderJobText.focus();
+        e.renderJobText.select();
+      }
+    }
   }
   renderPreview(size, source) {
     const canvas = this.el.capturePreview;
     setProperty(canvas.style, 'aspectRatio', size.width + ' / ' + size.height);
+    canvas.style.setProperty?.('--preview-ratio', String(size.width / size.height));
     const rect = canvas.getBoundingClientRect();
     const dpr = currentDpr();
     const scale = Math.min(1, (rect.width * dpr) / size.width, (rect.height * dpr) / size.height);
@@ -131,11 +202,7 @@ export class CaptureController {
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('Could not create the capture preview.');
     if (source === 'png') context.drawImage(this.session.png, 0, 0, width, height);
-    else
-      new Artwork(structuredClone(this.session.document), context, { width, height, dpr: 1 }).paint(
-        0,
-        true
-      );
+    else new Artwork(this.session.document, context, { width, height, dpr: 1 }).paint(0, true);
   }
   /** @param {'input' | 'change' | 'resize'} reason */
   prepare(reason = 'change') {
@@ -143,37 +210,47 @@ export class CaptureController {
     const video = e.captureType.value === 'video';
     setProperty(e.videoSettings, 'hidden', !video);
     setText(e.exportButton, video ? 'Export video' : 'Save PNG');
-    this.spec = null;
+    this.videoFormat = this.renderJob = null;
     let validationError = '';
+    /** @type {{width: number, height: number}} */
     let size = this.session.png;
     let source = 'png';
     if (video) {
       const options = this.options();
+      const { frameCount, ...settings } = options;
+      const duration = frameCount / options.fps;
       source = options.resolution;
       size = captureSize(source, size);
-      setProperty(
-        e.durationInput,
-        'ariaInvalid',
-        String(!validDuration(options.duration, options.fps))
-      );
+      const validCount = validFrameCount(frameCount);
+      if (validCount && FPS_OPTIONS.includes(options.fps))
+        this.renderJob = { ...size, fps: options.fps, frameCount, document: this.session.document };
+      this.showFrameChoices(options.fps, !validCount && e.durationUnit.value === 'seconds');
+      setProperty(e.durationInput, 'ariaInvalid', String(!validCount));
       const recommended = recommendedDuration(size, options.fps);
       try {
-        this.spec = validateCaptureSpec({ ...options, ...size });
+        this.videoFormat = validateCaptureSpec({ ...options, ...size }).format;
       } catch (error) {
-        validationError = error.message;
+        validationError =
+          !validCount && e.durationUnit.value !== 'frames'
+            ? 'Enter a duration in seconds that resolves to a positive whole number of frames.'
+            : error.message;
       }
+      const length = this.renderJob
+        ? ` · ${frameCount} ${frameCount === 1 ? 'frame' : 'frames'} · ${Number(duration.toFixed(3))} s`
+        : '';
       setText(
         e.captureSummary,
-        `${size.width} × ${size.height} · recommended up to ${recommended} s at ${options.fps} FPS${options.duration > recommended ? ' · longer export may take time or reach the file limit' : ''}`
+        `${size.width} × ${size.height}${length} · recommended up to ${recommended} s at ${options.fps} FPS${duration > recommended ? ' · longer export may take time or reach the file limit' : ''}`
       );
       setText(e.capturePreviewNote, 'Reproducible restart · complete ring set · frame zero');
       // A resize while typing must not commit an intermediate duration.
+      const saved = { ...settings, duration };
       if (
         reason === 'change' &&
-        this.spec &&
-        Object.keys(options).some((key) => options[key] !== this.preferences.capture[key])
+        this.videoFormat &&
+        Object.keys(saved).some((key) => saved[key] !== this.preferences.capture[key])
       ) {
-        this.preferences.capture = options;
+        this.preferences.capture = saved;
         this.callbacks.savePreferences();
       }
     } else {
@@ -182,7 +259,8 @@ export class CaptureController {
     }
     if (reason !== 'resize' || validationError || e.exportButton.disabled)
       setText(e.captureError, validationError);
-    setProperty(e.exportButton, 'disabled', video && !this.spec);
+    setProperty(e.exportButton, 'disabled', video && !this.videoFormat);
+    setProperty(e.copyRenderJob, 'disabled', !this.renderJob);
     // The session is frozen. Only output, resolution and layout affect the preview.
     if (source !== this.previewSource || reason === 'resize') {
       this.renderPreview(size, source);
@@ -199,8 +277,9 @@ export class CaptureController {
       this.prepare(reason);
     } catch (error) {
       this.releasePreview();
-      this.spec = null;
+      this.videoFormat = null;
       this.el.exportButton.disabled = true;
+      this.el.copyRenderJob.disabled = !this.renderJob;
       setText(this.el.captureError, error.message);
     }
   }
@@ -212,15 +291,16 @@ export class CaptureController {
       return;
     }
     this.refresh();
-    if (!this.spec) return;
+    if (!this.videoFormat) return;
     this.callbacks.beforeVideoExport();
+    this.clearRenderJob();
     const job = new AbortController();
     this.job = job;
     e.captureProgress.hidden = false;
     e.captureProgress.value = 0;
     e.cancelExportButton.hidden = false;
     e.exportStatus.textContent = 'Preparing video';
-    const locked = [...e.captureDialog.querySelectorAll('button,input,select')].filter(
+    const locked = [...e.captureDialog.querySelectorAll('button,input,select,textarea')].filter(
       (element) => element !== e.cancelExportButton
     );
     const disabled = locked.map((element) => element.disabled);
@@ -230,7 +310,7 @@ export class CaptureController {
     e.cancelExportButton.focus();
     try {
       const result = await runVideoExport(
-        { spec: this.spec, document: this.session.document },
+        { job: this.renderJob, format: this.videoFormat },
         job.signal,
         (state) => {
           if (this.destroyed || job.signal.aborted) return;
@@ -249,7 +329,7 @@ export class CaptureController {
       );
       if (!this.destroyed && !job.signal.aborted)
         e.exportStatus.textContent =
-          'Saved ' +
+          'Download started: ' +
           download(new Blob([result.buffer], { type: result.mimeType }), result.extension);
     } catch (error) {
       if (!this.destroyed) {
@@ -282,10 +362,12 @@ export class CaptureController {
     this.previewSource = null;
     canvas.width = canvas.height = 1;
     canvas.style.aspectRatio = '';
+    canvas.style.removeProperty?.('--preview-ratio');
   }
   release() {
     this.session = null;
-    this.spec = null;
+    this.videoFormat = this.renderJob = null;
+    this.clearRenderJob();
     this.releasePreview();
   }
   finishSession() {
@@ -311,14 +393,27 @@ export class CaptureController {
       if (!e.captureDialog.open) this.finishSession();
     });
     on(e.exportButton, 'click', () => this.export());
+    on(e.copyRenderJob, 'click', () => this.copyRenderJob());
     on(e.cancelExportButton, 'click', () => this.cancel());
     const changed = (event) => {
       if (this.exporting || !this.session) return;
       if (event.target === e.captureType) this.pngRequest = null;
       setText(e.exportStatus, '');
+      this.clearRenderJob();
       this.refresh(event.type);
     };
     on(e.durationInput, 'input', changed);
+    on(e.durationUnit, 'change', (event) => {
+      this.switchDurationUnit();
+      changed(event);
+    });
+    for (const button of [e.shorterDuration, e.longerDuration])
+      on(button, 'click', () => {
+        if (this.exporting || button.hidden) return;
+        this.setDuration('frames', Number(button.value));
+        changed({ type: 'change', target: e.durationInput });
+        e.durationInput.focus();
+      });
     for (const input of [
       e.captureType,
       e.videoFormatInput,

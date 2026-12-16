@@ -1,15 +1,33 @@
-import { PARAMETERS, RANGE_MODES, displayValue, fromDisplay } from '../model/parameters.js';
-import { APPEARANCES, VIEWS, defaultDocument, validateDocument } from '../model/document.js';
+import {
+  DEFAULTS,
+  PARAMETERS,
+  RANGE_MODES,
+  displayValue,
+  fromDisplay,
+} from '../model/parameters.js';
+import {
+  APPEARANCES,
+  CAMERA_DEFAULTS,
+  cameraToDisplay,
+  cameraFromDisplay,
+  VIEWS,
+  defaultDocument,
+  validateDocument,
+} from '../model/document.js';
 import { capturePreferences } from '../capture/spec.js';
 
 const DOCUMENT_KEY = 'orbital-canvas:document:v2';
 const PREFERENCES_KEY = 'orbital-canvas:preferences:v2';
+/** @type {Array<[name: string, key: 'view' | 'rangeMode' | 'appearance', options: readonly string[]]>} */
 const linkOptions = [
   ['view', 'view', VIEWS],
   ['range', 'rangeMode', RANGE_MODES],
   ['appearance', 'appearance', APPEARANCES],
 ];
-const cameraNumbers = ['yaw', 'pitch', 'zoom'];
+const orbitalNumbers = ['yaw', 'pitch', 'zoom'];
+const freeNumbers = ['x', 'y', 'z', 'freeYaw', 'freePitch', 'roll', 'freeZoom'];
+const cameraNumbers = [...orbitalNumbers, ...freeNumbers];
+const optionalParameters = new Set(['fadeDuration', 'continuousChords']);
 const linkParameters = Object.keys(PARAMETERS).filter((key) => key !== 'spawnMode');
 const linkKeys = new Set([
   'v',
@@ -18,6 +36,7 @@ const linkKeys = new Set([
   ...linkParameters,
   ...cameraNumbers,
   'orbit',
+  'mode',
 ]);
 
 function linkNumber(key, value) {
@@ -52,6 +71,7 @@ export function encodeDocument(doc) {
   params.set('spawn', doc.parameters.spawnMode);
   for (const key of linkParameters) {
     const value = doc.parameters[key];
+    if (optionalParameters.has(key) && value === DEFAULTS[key]) continue;
     params.set(
       key,
       PARAMETERS[key].kind === 'boolean'
@@ -61,9 +81,13 @@ export function encodeDocument(doc) {
         : String(displayValue(key, value, doc.rangeMode))
     );
   }
-  for (const key of cameraNumbers)
-    params.set(key, String(key === 'zoom' ? doc.camera[key] : (doc.camera[key] * 180) / Math.PI));
+  for (const key of cameraNumbers) {
+    const value = doc.camera[key];
+    if (freeNumbers.includes(key) && value === CAMERA_DEFAULTS[key]) continue;
+    params.set(key, String(cameraToDisplay(key, value)));
+  }
   params.set('orbit', doc.camera.autoOrbit ? '1' : '0');
+  if (doc.camera.mode !== CAMERA_DEFAULTS.mode) params.set('mode', doc.camera.mode);
   return params.toString();
 }
 
@@ -77,7 +101,7 @@ export function decodeDocument(text) {
   }
   if (params.get('v') !== '2')
     throw new Error('This link uses an unsupported document version. Expected v=2.');
-  const input = { version: 2, parameters: {}, camera: {} };
+  const input = { parameters: {}, camera: {} };
   for (const [name, key, options] of linkOptions)
     if (params.has(name)) input[key] = linkChoice(name, params.get(name), options);
   if (params.has('spawn'))
@@ -91,16 +115,18 @@ export function decodeDocument(text) {
       input.parameters[key] = decodeParameter(key, params.get(key), input.rangeMode);
   for (const key of cameraNumbers) {
     if (!params.has(key)) continue;
-    input.camera[key] = linkNumber(key, params.get(key)) * (key === 'zoom' ? 1 : Math.PI / 180);
+    input.camera[key] = cameraFromDisplay(key, linkNumber(key, params.get(key)));
   }
   if (params.has('orbit'))
     input.camera.autoOrbit = linkChoice('orbit', params.get('orbit'), ['0', '1']) === '1';
+  if (params.has('mode'))
+    input.camera.mode = linkChoice('mode', params.get('mode'), ['orbit', 'free']);
   return validateDocument(input);
 }
 
-function preserveStoredDocument(storage, raw) {
+function preserveStoredValue(storage, storageKey, raw) {
   for (let index = 1; ; index++) {
-    const key = `${DOCUMENT_KEY}:recovery:${index}`;
+    const key = `${storageKey}:recovery:${index}`;
     const existing = storage.getItem(key);
     if (existing === raw) return key;
     if (existing !== null) continue;
@@ -110,32 +136,10 @@ function preserveStoredDocument(storage, raw) {
   }
 }
 
-function openStoredDocument(storage, raw) {
-  const input = JSON.parse(raw);
-  if (input?.parameters?.fadeDuration !== 1)
-    return { document: validateDocument(input), source: 'storage' };
-
-  // Convert the former engine constant once per saved composition.
-  delete input.parameters.fadeDuration;
-  const document = validateDocument(input);
-  const converted = JSON.stringify(input);
-  try {
-    preserveStoredDocument(storage, raw);
-    const current = storage.getItem(DOCUMENT_KEY);
-    if (current !== converted) {
-      if (current !== raw) throw new Error('The saved composition changed during conversion.');
-      storage.setItem(DOCUMENT_KEY, converted);
-      if (storage.getItem(DOCUMENT_KEY) !== converted)
-        throw new Error('Could not verify the converted composition.');
-    }
-    return { document, source: 'storage' };
-  } catch (error) {
-    return {
-      document,
-      source: 'storage',
-      error: `Saved composition opened, but its storage conversion could not be completed. ${error.message}`,
-    };
-  }
+function decodeStoredDocument(saved) {
+  if (saved?.version !== 2) throw new Error('Unsupported saved document format.');
+  const { version: _version, ...document } = saved;
+  return validateDocument(document);
 }
 
 export function loadDocument(hash, appearance, storage) {
@@ -151,7 +155,7 @@ export function loadDocument(hash, appearance, storage) {
     const saved = target.getItem(DOCUMENT_KEY);
     if (saved !== null) {
       try {
-        return openStoredDocument(target, saved);
+        return { document: decodeStoredDocument(JSON.parse(saved)), source: 'storage' };
       } catch (error) {
         return {
           document: defaultDocument(appearance),
@@ -170,54 +174,74 @@ export function loadDocument(hash, appearance, storage) {
   return { document: defaultDocument(appearance), source: 'defaults' };
 }
 
-function store(key, value, storage) {
-  try {
-    (storage ?? localStorage).setItem(key, JSON.stringify(value));
-    return true;
-  } catch {
+/** Missing fields can get defaults. Provided values must survive normalization. */
+function retainsFields(original, normalized) {
+  if (!original || typeof original !== 'object') return original === normalized;
+  if (
+    !normalized ||
+    typeof normalized !== 'object' ||
+    Array.isArray(original) !== Array.isArray(normalized)
+  )
     return false;
-  }
+  return Object.keys(original).every(
+    (key) => Object.hasOwn(normalized, key) && retainsFields(original[key], normalized[key])
+  );
 }
-/** Never overwrite an unreadable composition without retaining its exact bytes. */
-export function storeDocument(document, storage) {
+
+/** Before an authored save, preserve unreadable or lossy originals byte for byte. */
+function store(key, value, normalize, storage) {
   try {
     const target = storage ?? localStorage;
-    const value = JSON.stringify(validateDocument(document));
-    const saved = target.getItem(DOCUMENT_KEY);
+    const serialized = JSON.stringify(normalize(value));
+    const saved = target.getItem(key);
     let recoveryKey = null;
     if (saved !== null) {
+      let retained = false;
       try {
-        validateDocument(JSON.parse(saved));
+        const parsed = JSON.parse(saved);
+        retained = retainsFields(parsed, normalize(parsed));
       } catch {
-        recoveryKey = preserveStoredDocument(target, saved);
-        if (target.getItem(DOCUMENT_KEY) !== saved)
-          throw new Error('The saved composition changed while its recovery copy was prepared.');
+        // Keep the original text below if it cannot be normalized.
       }
+      if (!retained) recoveryKey = preserveStoredValue(target, key, saved);
     }
-    target.setItem(DOCUMENT_KEY, value);
+    if (target.getItem(key) !== saved)
+      throw new Error('Saved data changed while preparing to write it.');
+    target.setItem(key, serialized);
     return { ok: true, recoveryKey };
   } catch (error) {
     return { ok: false, error: error.message };
   }
 }
+export const storeDocument = (document, storage) =>
+  store(
+    DOCUMENT_KEY,
+    { version: 2, ...document },
+    (saved) => ({ version: 2, ...decodeStoredDocument(saved) }),
+    storage
+  );
 export const storePreferences = (preferences, storage) =>
-  store(PREFERENCES_KEY, preferences, storage);
+  store(PREFERENCES_KEY, preferences, normalizePreferences, storage);
 
-export function readPreferences(storage) {
-  let saved;
-  try {
-    saved = JSON.parse((storage ?? localStorage).getItem(PREFERENCES_KEY) ?? '{}');
-  } catch {
-    saved = {};
-  }
-  if (!saved || typeof saved !== 'object') saved = {};
+function normalizePreferences(saved) {
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {};
   return {
     shortcuts: saved.shortcuts !== false,
     diagnostics: saved.diagnostics === true,
     groups:
       saved.groups && typeof saved.groups === 'object' && !Array.isArray(saved.groups)
-        ? saved.groups
+        ? Object.fromEntries(
+            Object.entries(saved.groups).filter(([, open]) => typeof open === 'boolean')
+          )
         : {},
     capture: capturePreferences(saved.capture),
   };
+}
+
+export function readPreferences(storage) {
+  try {
+    return normalizePreferences(JSON.parse((storage ?? localStorage).getItem(PREFERENCES_KEY)));
+  } catch {
+    return normalizePreferences(null);
+  }
 }

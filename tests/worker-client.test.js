@@ -16,7 +16,10 @@ beforeEach(() => {
   vi.stubGlobal('Worker', Worker);
 });
 afterEach(() => vi.unstubAllGlobals());
-const request = { document: {}, spec: { width: 640, height: 480, format: 'share' } };
+const request = {
+  job: { width: 640, height: 480, fps: 30, frameCount: 2, document: {} },
+  format: 'share',
+};
 const start = (callback = vi.fn()) => {
   const abort = new AbortController();
   return { abort, pending: runVideoExport(request, abort.signal, callback) };
@@ -41,6 +44,7 @@ it.each(['probing', 'encoding', 'finalizing'])(
 );
 it('each export has its own worker, which ends after success or failure', async () => {
   const first = start();
+  expect(workers[0].postMessage).toHaveBeenCalledWith({ type: 'start', ...request });
   const late = workers[0].onmessage;
   const result = { buffer: new ArrayBuffer(1), mimeType: 'video/mp4', extension: 'mp4' };
   workers[0].send({ type: 'complete', result });

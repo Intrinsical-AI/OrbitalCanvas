@@ -5,14 +5,14 @@ export function runVideoExport(request, signal, onState) {
   if (signal.aborted) return Promise.reject(signal.reason);
   if (typeof Worker !== 'function')
     return Promise.reject(
-      captureUnavailable(request.spec.format, 'This browser cannot start a capture worker.')
+      captureUnavailable(request.format, 'This browser cannot start a capture worker.')
     );
   let worker;
   try {
     worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   } catch {
     return Promise.reject(
-      captureUnavailable(request.spec.format, 'This browser could not start a capture worker.')
+      captureUnavailable(request.format, 'This browser could not start a capture worker.')
     );
   }
   return new Promise((resolve, reject) => {

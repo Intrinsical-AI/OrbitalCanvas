@@ -48,8 +48,8 @@ function highProfileExtension(sps) {
 /**
  * Repair the AVCDecoderConfigurationRecord emitted by affected native encoders.
  * https://bugzilla.mozilla.org/show_bug.cgi?id=2031056#c8
- * @param {BufferSource | undefined} description
- * @returns {BufferSource | undefined}
+ * @param {AllowSharedBufferSource | undefined} description
+ * @returns {AllowSharedBufferSource | undefined}
  */
 export function normalizeAvcDescription(description) {
   // Without a description, Mediabunny can extract the parameter sets from Annex B.

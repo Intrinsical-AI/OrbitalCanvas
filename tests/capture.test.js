@@ -4,13 +4,14 @@ import {
   recommendedDuration,
   validateCaptureSpec,
   capturePreferences,
+  framesFromSeconds,
   RESOLUTIONS,
 } from '../src/capture/spec.js';
 import { defaultDocument } from '../src/model/document.js';
 import { Artwork } from '../src/view/artwork.js';
 
 const screen = { width: 1920, height: 1080 };
-const spec = { ...screen, fps: 30, duration: 6, format: 'share' };
+const spec = { ...screen, fps: 30, frameCount: 180, format: 'share' };
 it.each(Object.keys(RESOLUTIONS))(
   'bounds %s dimensions and preserves Screen aspect',
   (resolution) => {
@@ -41,19 +42,25 @@ it('preserves all output sizes and default settings', () => {
 it('recommends pixel-frame work without rejecting longer exports and keeps 120 FPS exclusive to Automatic', () => {
   expect(recommendedDuration(screen, 60)).toBe(30);
   expect(recommendedDuration(screen, 120)).toBe(15);
-  expect(validateCaptureSpec({ ...spec, fps: 120, duration: 16, format: 'auto' }).duration).toBe(
-    16
-  );
-  expect(validateCaptureSpec({ ...spec, duration: 121 }).duration).toBe(121);
+  expect(
+    validateCaptureSpec({ ...spec, fps: 120, frameCount: 1920, format: 'auto' }).frameCount
+  ).toBe(1920);
+  expect(validateCaptureSpec({ ...spec, frameCount: 3630 }).frameCount).toBe(3630);
   expect(() => validateCaptureSpec({ ...spec, fps: 120 })).toThrow(/up to 60 FPS/);
-  expect(validateCaptureSpec({ ...spec, fps: 60, duration: 30 })).toMatchObject({
-    fps: 60,
-    duration: 30,
-  });
-  expect(validateCaptureSpec({ ...spec, fps: 120, duration: 15, format: 'auto' }).fps).toBe(120);
+  expect(validateCaptureSpec({ ...spec, fps: 60, frameCount: 1829 }).frameCount).toBe(1829);
 });
-it.each([0, NaN, 1.2, Number.MAX_SAFE_INTEGER])('rejects invalid duration %s', (duration) =>
-  expect(() => validateCaptureSpec({ ...spec, duration })).toThrow()
+it.each([0, NaN, 1.2, Number.MAX_SAFE_INTEGER])('rejects invalid frame count %s', (frameCount) =>
+  expect(() => validateCaptureSpec({ ...spec, frameCount })).toThrow()
+);
+it.each([24, 30, 60, 120])(
+  'round-trips 31 and 1829 frames at %i FPS through preferences',
+  (fps) => {
+    for (const count of [31, 1829]) {
+      const { duration } = capturePreferences({ duration: count / fps, fps });
+      expect(framesFromSeconds(duration, fps)).toBe(count);
+    }
+    expect(framesFromSeconds(0.01, fps)).toBeNaN();
+  }
 );
 it.each([0, NaN, Infinity, -1])('rejects invalid screen width %s', (width) =>
   expect(() => captureSize('screen', { width, height: 480 })).toThrow('capture size')
@@ -68,6 +75,10 @@ it.each([
 it('rejects unknown formats, sizes and FPS', () => {
   expect(() => captureSize('4k', screen)).toThrow();
   expect(() => captureSize('toString', screen)).toThrow();
+  expect(() => captureSize(['screen'], screen)).toThrow();
+  expect(
+    capturePreferences({ resolution: ['feed'], duration: { toString: 1 }, fps: 60 })
+  ).toMatchObject({ resolution: 'screen', duration: 6, fps: 60 });
   expect(() => validateCaptureSpec({ ...spec, fps: 25 })).toThrow(/FPS/);
   expect(() => validateCaptureSpec({ ...spec, format: 'av1' })).toThrow(/format/);
 });

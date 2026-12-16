@@ -1,8 +1,14 @@
 import { PRESETS, presetValues, varyValues, PARAMETERS, RANGE_MODES } from '../model/parameters.js';
-import { CAMERA_DEFAULTS, defaultDocument } from '../model/document.js';
+import {
+  CAMERA_DEFAULTS,
+  cameraFromDisplay,
+  cameraToDisplay,
+  defaultDocument,
+} from '../model/document.js';
 import { Editor } from '../model/editor.js';
 import { PARTICLE_BUDGET } from '../core/scene.js';
 import { Artwork } from '../view/artwork.js';
+import { freeCameraPatch } from '../view/camera.js';
 import { Viewport } from '../view/viewport.js';
 import { Animation } from './animation.js';
 import { Controls } from './controls.js';
@@ -11,7 +17,14 @@ import { CaptureController } from './capture-controller.js';
 import { Panels } from './panels.js';
 import { Sharing } from './sharing.js';
 import { handleKeydown } from './keyboard.js';
-import { setAttribute, setProperty, setPressed, setText } from './dom.js';
+import {
+  cancelNumberEdit,
+  readNumber,
+  setAttribute,
+  setProperty,
+  setPressed,
+  setText,
+} from './dom.js';
 import { loadDocument, readPreferences, storeDocument, storePreferences } from './persistence.js';
 
 const systemAppearance = () =>
@@ -20,12 +33,18 @@ const title = (value) => value[0].toUpperCase() + value.slice(1);
 const STATUS_DURATION = 4000;
 const STORAGE_NOTICE = 'Changes work here, but this browser cannot save them for reload.';
 
+function flightValue(camera, key) {
+  const value = cameraToDisplay(key, camera[key]);
+  return String(Number(value.toFixed(6)));
+}
+
 export class App {
   constructor(doc, version) {
     this.doc = doc;
     this.el = Object.fromEntries(
       Array.from(doc.querySelectorAll('[id]'), (element) => [element.id, element])
     );
+    this.flightInputs = [...this.el.flightFields.querySelectorAll('input[data-camera]')];
     this.abort = new AbortController();
     this.preferences = readPreferences();
     this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -69,14 +88,14 @@ export class App {
         group: (id, open) => {
           if (this.preferences.groups[id] === open) return;
           this.preferences.groups[id] = open;
-          storePreferences(this.preferences);
+          this.persistPreferences();
         },
       },
       this.preferences.groups
     );
     this.capture = new CaptureController(this.el, this.on.bind(this), this.preferences, {
       status: (message, options) => this.status(message, options),
-      savePreferences: () => storePreferences(this.preferences),
+      savePreferences: () => this.persistPreferences(),
       beforeVideoExport: () => this.sharing.clear(),
       afterVideoExport: (feedback) => this.followHash(feedback),
       close: (wasRunning) => {
@@ -132,7 +151,7 @@ export class App {
     // Finish the old edit while the new URL is still distinct from its document's hash.
     this.controls.retireRangeDrag();
     const focused = this.doc.activeElement;
-    const input = e.controlsPanel.contains(focused) && focused.matches('input');
+    const input = e.editPage.contains(focused) && focused.matches('input');
     if (input) focused.blur();
     this.finishEdit();
     this.pressedKeys.clear();
@@ -177,7 +196,7 @@ export class App {
     if (!changes.length) return;
     const motionOnly = changes.every(
       ({ group, key }) =>
-        (group === 'parameters' && (key === 'speed' || key === 'circleInterval')) ||
+        (group === 'parameters' && ['speed', 'circleInterval', 'fadeDuration'].includes(key)) ||
         (group === 'camera' && key === 'autoOrbit')
     );
     // Only the spawn deadline needs updating before the next simulation step.
@@ -190,8 +209,11 @@ export class App {
     const clear =
       !this.running ||
       restarted ||
-      changes.some(({ key }) => key === 'appearance' || key === 'view');
-    const sync = changes.some(({ group, key }) => group !== 'camera' || key === 'autoOrbit');
+      changes.some(({ key }) => key === 'appearance' || key === 'view' || key === 'mode');
+    // Pose fields and the accessible camera description follow a committed gesture.
+    const sync = changes.some(
+      ({ group, key }) => group !== 'camera' || key === 'mode' || key === 'autoOrbit'
+    );
     this.animation.invalidate({ clear, sync });
   }
   edit(patch) {
@@ -245,14 +267,20 @@ export class App {
     this.persist();
   }
   persist() {
-    const result = storeDocument(this.artwork.snapshot());
+    const result = storeDocument(this.document);
     this.dirty = !result.ok;
     if (result.recoveryKey)
-      this.recoveryNotice = `Original unreadable composition retained in local storage: ${result.recoveryKey}.`;
+      this.recoveryNotice = `Original composition retained in local storage: ${result.recoveryKey}.`;
     setText(
       this.el.storageNotice,
       this.dirty ? `${STORAGE_NOTICE} ${result.error}` : (this.recoveryNotice ?? '')
     );
+  }
+  persistPreferences() {
+    const result = storePreferences(this.preferences);
+    if (!result.ok) this.status(`Could not save preferences. ${result.error}`);
+    else if (result.recoveryKey)
+      this.status(`Original preferences retained in local storage: ${result.recoveryKey}.`);
   }
   matchedPreset() {
     return PRESETS.find((preset) =>
@@ -286,7 +314,10 @@ export class App {
     );
     setProperty(e.rangeSelect, 'value', d.rangeMode);
     setProperty(e.autoOrbitInput, 'checked', d.camera.autoOrbit);
-    setProperty(e.orbitField, 'hidden', d.view === '2d');
+    setProperty(e.orbitField, 'hidden', d.view === '2d' || d.camera.mode === 'free');
+    setProperty(e.cameraModeField, 'hidden', d.view === '2d' || d.rangeMode === 'safe');
+    setProperty(e.cameraModeInput, 'value', d.camera.mode);
+    setProperty(e.flightFields, 'hidden', d.view === '2d' || d.camera.mode !== 'free');
     for (const button of this.doc.querySelectorAll('[data-action="recenter"]'))
       setProperty(button, 'disabled', d.view === '2d');
     setProperty(e.canvas.dataset, 'view', d.view);
@@ -337,6 +368,17 @@ export class App {
     setProperty(this.el.cameraSummary, 'hidden', view !== '3d');
     if (view !== '3d') return;
     const degrees = (radians) => Math.round((radians * 180) / Math.PI) + '°';
+    if (camera.mode === 'free') {
+      for (const input of this.flightInputs)
+        if (input !== this.doc.activeElement)
+          setProperty(input, 'value', flightValue(camera, input.dataset.camera));
+      const move = this.preferences.shortcuts ? ' W A S D move. Q and E descend and rise.' : '';
+      setText(
+        this.el.cameraSummary,
+        `Free flight. Yaw ${degrees(camera.freeYaw)}, pitch ${degrees(camera.freePitch)}, roll ${degrees(camera.roll)}, zoom ${Number(camera.freeZoom.toFixed(2))}×. Arrow keys look. Plus and minus zoom.${move}`
+      );
+      return;
+    }
     const motion = camera.autoOrbit ? 'Auto-orbit on. Last camera setting' : 'Auto-orbit off';
     setText(
       this.el.cameraSummary,
@@ -424,7 +466,11 @@ export class App {
   recenter() {
     if (this.document.view !== '3d') return;
     const { yaw, pitch, zoom } = CAMERA_DEFAULTS;
-    if (this.action('recenter camera', { camera: { yaw, pitch, zoom } }))
+    const patch =
+      this.document.camera.mode === 'free'
+        ? freeCameraPatch(CAMERA_DEFAULTS)
+        : { yaw, pitch, zoom };
+    if (this.action('recenter camera', { camera: patch }))
       this.animation.invalidate({ clear: true });
   }
   status(message, { transient = false } = {}) {
@@ -457,7 +503,7 @@ export class App {
     this.stop();
     this.flushArtwork();
     try {
-      this.capture.open(this.artwork.snapshot(), this.el.canvas, wasRunning);
+      this.capture.open(structuredClone(this.document), this.el.canvas, wasRunning);
     } catch (error) {
       this.status(error.message);
       if (wasRunning) this.start();
@@ -501,6 +547,32 @@ export class App {
     this.on(e.autoOrbitInput, 'change', () =>
       this.action('camera motion', { camera: { autoOrbit: e.autoOrbitInput.checked } })
     );
+    this.on(e.cameraModeInput, 'change', () =>
+      this.action('Camera mode', {
+        camera:
+          e.cameraModeInput.value === 'free'
+            ? freeCameraPatch(this.document.camera)
+            : { mode: 'orbit' },
+      })
+    );
+    for (const input of this.flightInputs) {
+      const key = input.dataset.camera;
+      this.on(input, 'keydown', (event) => {
+        if (event.isComposing || event.defaultPrevented) return;
+        if (cancelNumberEdit(event, input, flightValue(this.document.camera, key))) return;
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        input.blur();
+      });
+      this.on(input, 'change', () => {
+        const value = readNumber(input);
+        if (Number.isFinite(value) && input.value !== flightValue(this.document.camera, key))
+          this.action('Camera pose', {
+            camera: { [key]: cameraFromDisplay(key, value) },
+          });
+        input.value = flightValue(this.document.camera, key);
+      });
+    }
     const projection = (view) => this.action('projection', { view });
     for (const button of e.viewToggle.children)
       this.on(button, 'click', () => projection(button.dataset.value));
@@ -569,11 +641,12 @@ export class App {
     this.on(e.shortcutsClose, 'click', () => e.shortcuts.close());
     this.on(e.shortcutsEnabled, 'change', () => {
       this.preferences.shortcuts = e.shortcutsEnabled.checked;
-      storePreferences(this.preferences);
+      this.describeCamera();
+      this.persistPreferences();
     });
     this.on(e.diagnosticsEnabled, 'change', () => {
       this.preferences.diagnostics = e.diagnosticsEnabled.checked;
-      storePreferences(this.preferences);
+      this.persistPreferences();
       this.paintDiagnostics(true);
     });
     this.on(window, 'hashchange', () => this.followHash());

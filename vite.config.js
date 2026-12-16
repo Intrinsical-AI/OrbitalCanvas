@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config';
 import { copyFileSync, cpSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export default defineConfig({
   base: './',
@@ -40,6 +41,11 @@ export default defineConfig({
     target: 'es2022',
     outDir: 'dist',
     sourcemap: true,
+    rollupOptions: {
+      input: ['index.html', 'render.html'].map((name) =>
+        fileURLToPath(new URL(name, import.meta.url))
+      ),
+    },
   },
   test: {
     environment: 'node',

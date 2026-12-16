@@ -27,7 +27,6 @@ function setup() {
     artwork: {
       scene: { particleCount: 864 },
       advance: vi.fn(),
-      snapshot: () => defaultDocument(),
     },
   });
 }
@@ -113,6 +112,7 @@ it('syncs motion controls without repainting and clears only discontinuous or pa
   app.artwork.update = vi.fn().mockReturnValue(false);
   const motion = [
     { group: 'parameters', key: 'speed' },
+    { group: 'parameters', key: 'fadeDuration' },
     { group: 'camera', key: 'autoOrbit' },
   ];
   app.apply(motion);
@@ -122,6 +122,7 @@ it('syncs motion controls without repainting and clears only discontinuous or pa
 
   app.apply([{ group: 'parameters', key: 'trailHalfLife' }]);
   app.apply([{ group: 'camera', key: 'zoom' }]);
+  app.apply([{ group: 'camera', key: 'freeYaw' }]);
   app.apply([{ group: null, key: 'view' }]);
   app.artwork.update.mockReturnValueOnce(true);
   app.apply([{ group: 'parameters', key: 'ringCount' }]);
@@ -131,6 +132,7 @@ it('syncs motion controls without repainting and clears only discontinuous or pa
     [{ sync: true, repaint: false }],
     [{ sync: true, repaint: false }],
     [{ clear: false, sync: true }],
+    [{ clear: false, sync: false }],
     [{ clear: false, sync: false }],
     [{ clear: true, sync: true }],
     [{ clear: true, sync: true }],
@@ -276,6 +278,11 @@ it('preserves capture errors on resize and refreshes validation when options cha
       capturePreviewNote: {},
       exportButton: {},
       durationInput: { value: '0' },
+      durationUnit: { value: 'seconds' },
+      shorterDuration: {},
+      longerDuration: {},
+      durationChoices: {},
+      copyRenderJob: {},
       resolutionInput: { value: options.resolution },
       fpsInput: { value: String(options.fps) },
       videoFormatInput: { value: options.format },
@@ -288,7 +295,7 @@ it('preserves capture errors on resize and refreshes validation when options cha
     renderPreview: vi.fn(),
   });
   capture.prepare();
-  expect(error).toContain('seconds');
+  expect(error).toContain('frames');
   expect(capture.el.exportButton.disabled).toBe(true);
   capture.refresh('resize');
   capture.refresh('resize');
@@ -326,6 +333,11 @@ it('preserves capture errors on resize and refreshes validation when options cha
   capture.el.resolutionInput.value = 'portrait';
   capture.refresh('change');
   expect(capture.renderPreview).toHaveBeenLastCalledWith({ width: 1080, height: 1920 }, 'portrait');
+  capture.el.fpsInput.value = '120';
+  capture.refresh('change');
+  expect(capture.el.exportButton.disabled).toBe(true);
+  expect(capture.el.copyRenderJob.disabled).toBe(false);
+  expect(capture.renderJob).toMatchObject({ width: 1080, height: 1920, fps: 120, frameCount: 840 });
 });
 
 it.each(['video output', 'new capture session', 'a more recent PNG request'])(
@@ -359,6 +371,9 @@ it('reports a delayed PNG error in the editor after closing Capture', () => {
     el: {
       captureDialog: { open: false },
       capturePreview: { style: {} },
+      renderJobStatus: {},
+      renderJobFallback: {},
+      renderJobText: {},
     },
     session: { wasRunning: true },
     callbacks: { close: vi.fn(), status: vi.fn() },
@@ -376,6 +391,7 @@ it('reports a delayed PNG error in the editor after closing Capture', () => {
 it('keeps the storage warning independent of action feedback until persistence recovers', () => {
   vi.useFakeTimers();
   const app = setup();
+  app.editor = new Editor(defaultDocument());
   let blocked = true;
   vi.stubGlobal('localStorage', {
     getItem() {
@@ -444,4 +460,69 @@ it('excludes background-tab time and the first resumed RAF gap from performance 
   for (let i = 0; i < 4; i++) app.advance(0.1, 0.25);
   expect(app.el.diagnostics.textContent).toBe('4 FPS · 864 particles');
   expect(app.artwork.advance).toHaveBeenCalledTimes(7);
+});
+
+it('leaves Space for native scrolling when focus is on the inspector body', () => {
+  const panelBody = { closest: () => null };
+  const app = {
+    el: { panelBody, captureDialog: { open: false }, shortcuts: { open: false } },
+    start: vi.fn(),
+    cameraInteraction: { keydown: () => false },
+    preferences: { shortcuts: true },
+    shortcuts: {},
+  };
+  const event = { key: ' ', target: panelBody, preventDefault: vi.fn() };
+  handleKeydown(app, event);
+  expect(event.preventDefault).not.toHaveBeenCalled();
+  expect(app.start).not.toHaveBeenCalled();
+
+  handleKeydown(app, { ...event, target: { closest: () => null } });
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(app.start).toHaveBeenCalledOnce();
+});
+
+it('copies the exact render job and retires a fallback for an earlier capture', async () => {
+  const renderJob = {
+    width: 800,
+    height: 600,
+    fps: 30,
+    frameCount: 31,
+    document: defaultDocument(),
+  };
+  const el = {
+    copyRenderJob: {},
+    renderJobStatus: {},
+    renderJobFallback: {},
+    renderJobText: {
+      select: vi.fn(),
+      focus: vi.fn(),
+    },
+  };
+  const capture = Object.assign(Object.create(CaptureController.prototype), {
+    el,
+    renderJob,
+    job: null,
+  });
+  const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
+  vi.stubGlobal('navigator', { clipboard });
+  vi.stubGlobal('document', { activeElement: el.copyRenderJob });
+  await capture.copyRenderJob();
+  expect(JSON.parse(clipboard.writeText.mock.calls[0][0])).toEqual(renderJob);
+  expect(el.renderJobStatus.textContent).toBe('Render job copied');
+  expect(el.renderJobFallback.hidden).toBe(true);
+
+  let reject;
+  clipboard.writeText.mockImplementation(() => new Promise((_, no) => (reject = no)));
+  const retired = capture.copyRenderJob();
+  capture.clearRenderJob();
+  reject(new Error('Permission denied'));
+  await retired;
+  expect(el.renderJobFallback.hidden).toBe(true);
+  expect(el.renderJobText.focus).not.toHaveBeenCalled();
+
+  clipboard.writeText.mockRejectedValue(new Error('Permission denied'));
+  await capture.copyRenderJob();
+  expect(el.renderJobFallback.hidden).toBe(false);
+  expect(JSON.parse(el.renderJobText.value)).toEqual(renderJob);
+  expect(el.renderJobText.focus).toHaveBeenCalledOnce();
 });
