@@ -31,6 +31,12 @@ pnpm-debug.log*
 !.env.example
 .aws/
 
-# Local recordings exported from the app
+# Local recordings and lossless masters
 *.mp4
 *.webm
+*.mkv
+
+# Local artwork and exports
+/freewill*/
+/output/
+/outputs/

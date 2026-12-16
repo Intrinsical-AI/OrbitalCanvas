@@ -18,7 +18,7 @@ function measureLayout() {
   };
   const targets = [
     ...document.querySelectorAll(
-      '#topBar button, #moreMenu summary, #bottomBar button, .panel__head button, .panel__tabs button, .essentials input, .essentials button'
+      '#topBar button, #moreMenu summary, #bottomBar button, .panel__head button, .essentials input, .essentials button'
     ),
   ].filter((field) => field.getClientRects().length);
   const numbers = [...document.querySelectorAll('.essentials .control__value')];
@@ -28,9 +28,9 @@ function measureLayout() {
     top: rect('#topBar'),
     bottom: rect('#bottomBar'),
     head: rect('.panel__head'),
-    tabs: rect('.panel__tabs'),
     body: rect('.panel__body'),
-    secondControl: rect('.essentials .control:nth-child(2)'),
+    firstSlider: rect('#numPointsControl'),
+    secondSlider: rect('#planeAngleControl'),
     smallestTarget: Math.min(
       ...targets.flatMap((field) => [field.offsetWidth, field.offsetHeight])
     ),
@@ -57,7 +57,13 @@ async function expectSurfaceSize(page, dpr = 1) {
 
 for (const viewport of [
   { width: 1280, height: 800 },
+  { width: 320, height: 568 },
   { width: 390, height: 844 },
+  { width: 568, height: 320 },
+  { width: 640, height: 360 },
+  { width: 667, height: 375 },
+  { width: 719, height: 375 },
+  { width: 720, height: 375 },
   { width: 844, height: 390 },
   { width: 768, height: 1024 },
   { width: 960, height: 640 },
@@ -68,8 +74,12 @@ for (const viewport of [
     await page.setViewportSize(viewport);
     await openEditor(page);
     await editPanel(page);
+    const compactLandscape =
+      viewport.width >= 568 && viewport.width > viewport.height && viewport.height <= 500;
     const side =
-      viewport.width >= 1024 || (viewport.width >= 720 && viewport.width > viewport.height);
+      viewport.width >= 1024 ||
+      (viewport.width >= 720 && viewport.width > viewport.height) ||
+      compactLandscape;
     let bounds;
     for (const theme of ['dark', 'light']) {
       if (theme === 'light') await more(page, 'themeButton');
@@ -103,8 +113,11 @@ for (const viewport of [
       );
       expect(bounds.editFill).not.toBe(bounds.captureFill);
       if (viewport.height <= 500) {
-        expect(bounds.head.y).toBeCloseTo(bounds.tabs.y, 0);
-        expect(bounds.secondControl.bottom).toBeLessThanOrEqual(bounds.body.bottom);
+        expect(bounds.head.bottom).toBeLessThanOrEqual(bounds.body.y);
+        const lastVisibleSlider = viewport.height >= 375 ? bounds.secondSlider : bounds.firstSlider;
+        expect(lastVisibleSlider.bottom).toBeLessThanOrEqual(bounds.body.bottom);
+        expect(bounds.art.width).toBeGreaterThanOrEqual(200);
+        expect(bounds.art.height).toBeGreaterThanOrEqual(170);
       }
       await page.screenshot({
         path: testInfo.outputPath(`${viewport.width}x${viewport.height}-${theme}.png`),
@@ -120,7 +133,8 @@ for (const viewport of [
     const menu = await page.locator('.menu__body').boundingBox();
     expect(menu.y + menu.height).toBeLessThanOrEqual(viewport.height + 1);
     await page.keyboard.press('Escape');
-    if (!side) {
+    if (side) await expect(page.locator('#expandButton')).toBeHidden();
+    else {
       await page.locator('#expandButton').click();
       const smaller = await page.locator('#canvas').boundingBox();
       expect(smaller.height).toBeLessThan(bounds.art.height);
@@ -179,6 +193,52 @@ test('narrow layouts expose undo and redo without opening the inspector and dism
   await expect(page.locator('#playButton')).toBeFocused();
 });
 
+test('compact landscape keeps scroll, keyboard access and history on rotation', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await openEditor(page);
+  await editPanel(page);
+  await page.locator('#expandButton').click();
+  await page.setViewportSize({ width: 568, height: 320 });
+  await expect(page.locator('#expandButton')).toBeHidden();
+  await expect(page.locator('#panelToggle')).toHaveAttribute('aria-expanded', 'true');
+  await numeric(page, 'Trail length', 0.6);
+  await expect(page.locator('#trailHalfLifeControl')).toBeFocused();
+  expect((await storedDocument(page)).parameters.trailHalfLife).toBe(0.6);
+
+  await page.locator('#moreMenu summary').click();
+  const undo = page.locator('.mobile-action [data-action="undo"]');
+  await expect(undo).toBeVisible();
+  await undo.click();
+  await expect(page.locator('#moreMenu summary')).toBeFocused();
+  await expect(page.locator('#trailHalfLifeControl')).toHaveValue('0.12');
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(page.locator('#expandButton')).toBeVisible();
+  await expect(page.locator('#expandButton')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#panelToggle')).toHaveAttribute('aria-expanded', 'true');
+});
+
+test('compact landscape Capture puts the preview beside the settings', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await openEditor(page);
+  await page.locator('#captureButton').click();
+  const preview = page.locator('#capturePreview');
+  const output = page.locator('#captureType');
+  await page.screenshot({ path: testInfo.outputPath('compact-capture-png.png') });
+  const [canvas, select] = await Promise.all([preview.boundingBox(), output.boundingBox()]);
+  expect(canvas.x + canvas.width).toBeLessThanOrEqual(select.x);
+  await expect(page.locator('#exportButton')).toBeInViewport({ ratio: 1 });
+  await output.selectOption('video');
+  await page.screenshot({ path: testInfo.outputPath('compact-capture-video.png') });
+  await page.locator('#exportButton').scrollIntoViewIfNeeded();
+  await expect(page.locator('#exportButton')).toBeInViewport({ ratio: 1 });
+  await expect(preview).toBeInViewport({ ratio: 1 });
+});
+
 test('performance readout and composition summary remain useful outside Help without live-region spam', async ({
   page,
 }) => {
@@ -235,42 +295,35 @@ test('performance readout and composition summary remain useful outside Help wit
   await expect(diagnostics).toBeVisible();
 });
 
-test('tab selection, focus and exterior buttons describe the same inspector page', async ({
+test('one bar navigates the inspector and restores focus to the active opener', async ({
   page,
 }) => {
   await openEditor(page);
-  const opener = page
-    .getByRole('group', { name: 'Editor actions' })
-    .getByRole('button', { name: 'Presets' });
-  await opener.click();
-  const presets = page.getByRole('tab', { name: 'Presets' });
-  const edit = page.getByRole('tab', { name: 'Edit' });
-  await expect(presets).toBeFocused();
-  await expect(opener).toHaveAttribute('aria-controls', 'explorePage');
-  await presets.press('ArrowRight');
-  await expect(edit).toBeFocused();
-  await expect(edit).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('tabpanel', { name: 'Edit' })).toBeVisible();
-  await expect(opener).toHaveAttribute('aria-expanded', 'false');
-  await edit.press('Home');
-  await expect(presets).toBeFocused();
-  await presets.press('ArrowLeft');
-  await expect(edit).toBeFocused();
-  await edit.press('ArrowRight');
-  await presets.press('End');
-  await expect(edit).toBeFocused();
-  await edit.press('Tab');
-  await expect(page.getByRole('tabpanel', { name: 'Edit' }).locator(':focus')).toHaveCount(1);
+  const bar = page.getByRole('group', { name: 'Editor actions' });
+  const presets = bar.getByRole('button', { name: 'Presets' });
+  const edit = bar.getByRole('button', { name: 'Edit' });
+  const inspector = page.getByRole('complementary', { name: 'Composition inspector' });
+  const body = page.locator('#panelBody');
+  await presets.press('Enter');
+  await expect(body).toBeFocused();
+  await expect(presets).toHaveAttribute('aria-controls', 'explorePage');
+  await expect(presets).toHaveAttribute('aria-expanded', 'true');
+  await expect(inspector.getByRole('heading', { name: 'Presets' })).toBeVisible();
+  await expect(inspector.getByRole('tab')).toHaveCount(0);
+
+  await edit.press('Enter');
+  await expect(body).toBeFocused();
+  await expect(edit).toHaveAttribute('aria-expanded', 'true');
+  await expect(presets).toHaveAttribute('aria-expanded', 'false');
+  await expect(inspector.getByRole('heading', { name: 'Edit' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(opener).toBeFocused();
-  await opener.click();
-  await edit.click();
-  const editOpener = page
-    .getByRole('group', { name: 'Editor actions' })
-    .getByRole('button', { name: 'Edit' });
-  await editOpener.click();
-  await expect(page.getByRole('complementary', { name: 'Composition inspector' })).toBeHidden();
-  await expect(editOpener).toBeFocused();
+  await expect(edit).toBeFocused();
+  await expect(inspector).toBeHidden();
+
+  await presets.click();
+  await presets.click();
+  await expect(inspector).toBeHidden();
+  await expect(presets).toBeFocused();
 });
 
 test('inspector restores each page scroll position and preserves access to history controls', async ({
@@ -280,8 +333,8 @@ test('inspector restores each page scroll position and preserves access to histo
   await openEditor(page);
   await editPanel(page);
   const inspector = page.getByRole('complementary', { name: 'Composition inspector' });
-  const edit = page.getByRole('tab', { name: 'Edit' });
-  const presets = page.getByRole('tab', { name: 'Presets' });
+  const edit = page.locator('#panelToggle');
+  const presets = page.locator('#presetsButton');
   const body = page.locator('#panelBody');
   await numeric(page, 'Particle size', 4);
   const undo = inspector.getByRole('button', { name: 'Undo', exact: true });
@@ -298,13 +351,13 @@ test('inspector restores each page scroll position and preserves access to histo
     return element.scrollTop;
   });
   expect(scroll).toBeGreaterThan(0);
-  await edit.press('ArrowLeft');
+  await presets.click();
   await expect(body).toHaveJSProperty('scrollTop', 0);
-  await presets.press('ArrowRight');
+  await edit.click();
   await expect(body).toHaveJSProperty('scrollTop', scroll);
-  await edit.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await body.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
   await expect(inspector).toBeVisible();
-  await edit.press('Escape');
+  await body.press('Escape');
   await expect(inspector).toBeHidden();
   await editPanel(page);
   await expect(body).toHaveJSProperty('scrollTop', scroll);

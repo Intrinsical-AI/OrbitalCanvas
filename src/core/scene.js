@@ -5,12 +5,15 @@ export const PARTICLE_BUDGET = 4000;
 
 /** One three-dimensional simulation. The validated parameters are shared with its artwork. */
 export class Scene {
-  constructor(parameters, rangeMode) {
+  constructor(parameters, rangeMode, population = 'full') {
     this.parameters = parameters;
-    this.restart('full', rangeMode);
+    this.restart(population, rangeMode);
   }
   get particleCount() {
     return this.rings.length * this.parameters.numPoints;
+  }
+  get nextSpawnAt() {
+    return this.spawnOrigin + this.spawnNumber * this.parameters.circleInterval;
   }
   #radialLevels() {
     const { innerRatio, ringSpacing } = this.parameters;
@@ -27,15 +30,16 @@ export class Scene {
   }
   restart(population = 'full', rangeMode = this.rangeMode) {
     this.rangeMode = rangeMode;
-    const { spawnMode, ringCount, maxRings, planeAngle, circleInterval } = this.parameters;
+    const { spawnMode, ringCount, maxRings, planeAngle } = this.parameters;
     const isStatic = spawnMode === 'static';
     const count = isStatic ? ringCount : population === 'intro' ? 1 : maxRings;
     this.time = 0;
     this.seq = count - 1;
     this.nextRadialSlot = count % this.#radialLevels();
-    this.nextSpawnAt = isStatic ? Infinity : circleInterval;
+    this.spawnOrigin = isStatic ? Infinity : 0;
+    this.spawnNumber = 1;
     this.rings = Array.from({ length: count }, (_, seq) => {
-      const ring = createRing(seq, planeAngle, 0, false);
+      const ring = createRing(seq, planeAngle, 0, 0);
       if (!isStatic) ring.radialSlot = seq % this.#radialLevels();
       this.#layout(ring, seq);
       return ring;
@@ -48,16 +52,22 @@ export class Scene {
     if (this.rings.length > capacity) this.rings.splice(0, this.rings.length - capacity);
   }
   #evictOldest() {
-    let remaining = this.parameters.maxRings;
+    const { fadeDuration, maxRings } = this.parameters;
+    let remaining = maxRings;
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const ring = this.rings[i];
-      if (ring.lifecycle !== 'leaving' && remaining-- <= 0) leaveRing(ring, this.time);
+      if (
+        ring.lifecycle !== 'leaving' &&
+        remaining-- <= 0 &&
+        !leaveRing(ring, this.time, fadeDuration)
+      )
+        this.rings.splice(i, 1);
     }
   }
   /** Apply updated document fields and return whether the scene was rebuilt. */
   update(keys, rangeMode) {
     this.rangeMode = rangeMode;
-    const { spawnMode, planeAngle, circleInterval } = this.parameters;
+    const { spawnMode, planeAngle } = this.parameters;
     const generative = spawnMode === 'generative';
     if (keys.has('spawnMode') || (!generative && keys.has('ringCount'))) {
       this.restart();
@@ -73,7 +83,10 @@ export class Scene {
       if (generative && radii) this.nextRadialSlot %= this.#radialLevels();
     }
     if (generative) {
-      if (keys.has('circleInterval')) this.nextSpawnAt = this.time + circleInterval;
+      if (keys.has('circleInterval') && this.spawnOrigin !== Infinity) {
+        this.spawnOrigin = this.time;
+        this.spawnNumber = 1;
+      }
       if (keys.has('maxRings')) this.#evictOldest();
     }
     this.#enforceBudget();
@@ -89,26 +102,35 @@ export class Scene {
     this.rings.length = surviving;
     this.time = time;
   }
-  #spawn() {
-    const ring = createRing(++this.seq, this.parameters.planeAngle, this.time, true);
+  disablePeriodicBirths() {
+    this.spawnOrigin = Infinity;
+  }
+  spawn() {
+    const ring = createRing(
+      ++this.seq,
+      this.parameters.planeAngle,
+      this.time,
+      this.parameters.fadeDuration
+    );
     ring.radialSlot = this.nextRadialSlot;
     this.#layout(ring, 0);
     this.nextRadialSlot = (ring.radialSlot + 1) % this.#radialLevels();
     this.rings.push(ring);
     this.#evictOldest();
     this.#enforceBudget();
-    this.nextSpawnAt += this.parameters.circleInterval;
   }
   /** All callers advance at most 0.1 s; the minimum spawn interval is 0.2 s.
    * At most one spawn is due per step. Integrate exactly to the event before evicting. */
-  advance(dt) {
+  advance(dt, spawnAtEnd = true) {
     if (!Number.isFinite(dt) || dt < 0 || dt > 0.1)
       throw new RangeError('Simulation delta must be between 0 and 0.1 seconds.');
-    if (dt === 0) return;
     const target = this.time + dt;
-    if (this.nextSpawnAt <= target + TIME_EPSILON) {
-      this.#advanceTo(Math.min(target, Math.max(this.time, this.nextSpawnAt)));
-      this.#spawn();
+    const boundary = target + (spawnAtEnd ? TIME_EPSILON : -TIME_EPSILON);
+    const due = this.nextSpawnAt;
+    if (due <= boundary) {
+      this.#advanceTo(Math.min(target, Math.max(this.time, due)));
+      this.spawn();
+      this.spawnNumber++;
     }
     this.#advanceTo(target);
   }
@@ -119,7 +141,7 @@ export class Scene {
     for (const ring of this.rings) {
       for (let i = 0; i < count; i++) {
         orbitPoint(ring, i, count, position);
-        callback(position, ring);
+        callback(position, ring, i);
       }
     }
   }

@@ -6,9 +6,26 @@
     <meta id="themeColor" name="theme-color" content="#000000" />
     <meta
       name="description"
-      content="Explore orbital compositions, shape their motion and capture reproducible films."
+      content="Create orbital art in 2D and 3D, fly through the scene and export a PNG or an exact number of video frames."
     />
     <title>Orbital Canvas</title>
+    <link rel="canonical" href="https://intrinsical-ai.github.io/OrbitalCanvas/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Orbital Canvas" />
+    <meta property="og:url" content="https://intrinsical-ai.github.io/OrbitalCanvas/" />
+    <meta
+      property="og:description"
+      content="Create orbital art in 2D and 3D, fly through the scene and export a PNG or an exact number of video frames."
+    />
+    <meta property="og:image" content="https://intrinsical-ai.github.io/OrbitalCanvas/social.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Orbital Canvas title beside a monochrome orbital composition."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32'/%3E%3Cellipse cx='16' cy='16' rx='12' ry='5' fill='none' stroke='white'/%3E%3Cellipse cx='16' cy='16' rx='12' ry='5' fill='none' stroke='white' transform='rotate(60 16 16)'/%3E%3C/svg%3E"
@@ -101,7 +118,7 @@
         </div>
         <aside id="panel" class="panel" aria-label="Composition inspector" hidden>
           <header class="panel__head">
-            <h2>Inspector</h2>
+            <h2 id="inspectorTitle">Inspector</h2>
             <div>
               <button
                 type="button"
@@ -136,29 +153,14 @@
               </button>
             </div>
           </header>
-          <div class="panel__tabs" role="tablist" aria-label="Inspector pages">
-            <button
-              type="button"
-              id="exploreTab"
-              role="tab"
-              aria-selected="true"
-              aria-controls="explorePage"
-            >
-              Presets
-            </button>
-            <button
-              type="button"
-              id="editTab"
-              role="tab"
-              aria-selected="false"
-              aria-controls="editPage"
-              tabindex="-1"
-            >
-              Edit
-            </button>
-          </div>
-          <div id="panelBody" class="panel__body" tabindex="-1">
-            <section id="explorePage" role="tabpanel" aria-labelledby="exploreTab">
+          <div
+            id="panelBody"
+            class="panel__body"
+            role="group"
+            aria-labelledby="inspectorTitle"
+            tabindex="-1"
+          >
+            <section id="explorePage">
               <p class="preset-state">Current preset: <strong id="presetName">Default</strong></p>
               <div id="presetCards" class="preset-grid"></div>
               <div class="variation">
@@ -174,7 +176,7 @@
                 <p class="note">Keep your colour, shape and camera. Explore nearby values.</p>
               </div>
             </section>
-            <section id="editPage" role="tabpanel" aria-labelledby="editTab" hidden>
+            <section id="editPage" hidden>
               <div id="controlsPanel"></div>
               <details class="control-group" id="sceneSettings">
                 <summary>Scene &amp; camera</summary>
@@ -187,6 +189,42 @@
                 <label id="orbitField" class="switch"
                   >Auto-orbit camera<input id="autoOrbitInput" type="checkbox"
                 /></label>
+                <label id="cameraModeField" class="field" hidden>
+                  Camera mode
+                  <select id="cameraModeInput">
+                    <option value="orbit">Orbital</option>
+                    <option value="free">Free flight</option>
+                  </select>
+                </label>
+                <div id="flightFields" hidden>
+                  <label class="field"
+                    >Position X<input type="number" step="any" data-camera="x"
+                  /></label>
+                  <label class="field"
+                    >Position Y<input type="number" step="any" data-camera="y"
+                  /></label>
+                  <label class="field"
+                    >Position Z<input type="number" step="any" data-camera="z"
+                  /></label>
+                  <label class="field"
+                    >Yaw (°)<input type="number" step="any" data-camera="freeYaw"
+                  /></label>
+                  <label class="field"
+                    >Pitch (°)<input type="number" step="any" data-camera="freePitch"
+                  /></label>
+                  <label class="field"
+                    >Roll (°)<input type="number" step="any" data-camera="roll"
+                  /></label>
+                  <label class="field"
+                    >Zoom<input type="number" step="any" min="0.1" max="8" data-camera="freeZoom"
+                  /></label>
+                  <p class="note">
+                    Drag or use arrows to look. Pan with two fingers.
+                    <span class="flight-keys"
+                      >Focus the canvas to move with W A S D and descend or rise with Q and E.</span
+                    >
+                  </p>
+                </div>
                 <button type="button" data-action="recenter">Recenter camera</button>
               </details>
               <button
@@ -265,10 +303,7 @@
 
     <dialog id="captureDialog" aria-labelledby="captureTitle" class="dialog dialog--capture">
       <header>
-        <div>
-          <p class="eyebrow">Take it with you</p>
-          <h2 id="captureTitle">Capture</h2>
-        </div>
+        <h2 id="captureTitle">Capture</h2>
         <button
           type="button"
           id="captureClose"
@@ -299,17 +334,39 @@
             <label class="field">Format<select id="videoFormatInput"></select></label>
             <label class="field">Resolution<select id="resolutionInput"></select></label>
             <label class="field"
-              >Duration (s)<input
+              >Duration unit<select id="durationUnit">
+                <option value="seconds">Seconds</option>
+                <option value="frames">Frames</option>
+              </select></label
+            >
+            <label class="field"
+              ><span id="durationLabel">Duration (s)</span
+              ><input
                 id="durationInput"
                 type="number"
-                inputmode="numeric"
-                min="1"
-                step="1"
+                inputmode="decimal"
+                min="0"
+                step="any"
                 required
                 aria-describedby="captureSummary"
                 aria-errormessage="captureError"
             /></label>
+            <div
+              id="durationChoices"
+              class="duration-choices"
+              role="group"
+              aria-label="Whole frame options"
+              hidden
+            >
+              <button type="button" id="shorterDuration"></button>
+              <button type="button" id="longerDuration"></button>
+            </div>
             <label class="field">FPS<select id="fpsInput"></select></label>
+            <button type="button" id="copyRenderJob">Copy render job</button>
+            <p id="renderJobStatus" role="status"></p>
+            <label id="renderJobFallback" class="field" hidden
+              >Render job JSON<textarea id="renderJobText" readonly rows="6"></textarea>
+            </label>
           </div>
           <p id="captureSummary" class="note"></p>
           <p id="captureError" role="alert"></p>
@@ -321,6 +378,7 @@
             hidden
           ></progress>
           <p id="exportStatus" role="status"></p>
+          <p id="captureNavigation" role="status"></p>
           <button type="button" id="exportButton" class="button--primary">Save PNG</button>
           <button type="button" id="cancelExportButton" hidden>Cancel export</button>
           <p id="captureShareStatus" role="status"></p>
@@ -336,7 +394,7 @@
           ×
         </button>
       </header>
-      <p>Drag to orbit. Pinch or scroll to zoom. Camera gestures apply in 3D.</p>
+      <p>In 3D, drag to turn and pinch or scroll to zoom. Experimental adds Free flight.</p>
       <dl class="shortcuts">
         <dt>Play / pause · outside interactive controls</dt>
         <dd>Space</dd>
@@ -354,8 +412,10 @@
         <dd>Ctrl/Cmd+Z</dd>
         <dt>Redo</dt>
         <dd>Ctrl/Cmd+Shift+Z or Ctrl+Y</dd>
-        <dt>Orbit / zoom · canvas focused · 3D</dt>
+        <dt>Turn / zoom · canvas focused · 3D</dt>
         <dd>Arrows / + / −</dd>
+        <dt>Free flight · canvas focused · S moves back</dt>
+        <dd>W/S forward/back, A/D left/right, Q/E down/up</dd>
         <dt>Close / cancel / show UI</dt>
         <dd>Esc</dd>
       </dl>

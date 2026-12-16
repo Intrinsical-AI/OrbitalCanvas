@@ -11,8 +11,22 @@ export const CAMERA_DEFAULTS = Object.freeze({
   yaw: -Math.PI / 6,
   pitch: (25 * Math.PI) / 180,
   zoom: 1,
-  autoOrbit: true,
+  autoOrbit: /** @type {boolean} */ (true),
+  mode: 'orbit',
+  x: 0,
+  y: 0,
+  z: 0,
+  freeYaw: 0,
+  freePitch: 0,
+  roll: 0,
+  freeZoom: 1,
 });
+const CAMERA_ANGLES = new Set(['yaw', 'pitch', 'freeYaw', 'freePitch', 'roll']);
+export const cameraToDisplay = (key, value) =>
+  CAMERA_ANGLES.has(key) ? (value * 180) / Math.PI : value;
+export const cameraFromDisplay = (key, value) =>
+  CAMERA_ANGLES.has(key) ? value * (Math.PI / 180) : value;
+
 const PITCH_LIMIT = (89 * Math.PI) / 180;
 export const VIEWS = ['2d', '3d'];
 export const APPEARANCES = ['dark', 'light'];
@@ -32,21 +46,37 @@ function fields(input, allowed, label) {
   return keys;
 }
 
-function normalizeCamera(camera) {
-  for (const key of ['yaw', 'pitch', 'zoom'])
+function normalizeCamera(camera, rangeMode) {
+  for (const key of [
+    'yaw',
+    'pitch',
+    'zoom',
+    'x',
+    'y',
+    'z',
+    'freeYaw',
+    'freePitch',
+    'roll',
+    'freeZoom',
+  ])
     if (!Number.isFinite(camera[key])) throw new Error(`Invalid camera field "${key}".`);
   if (typeof camera.autoOrbit !== 'boolean') throw new Error('Invalid camera field "autoOrbit".');
+  const mode = requireChoice(camera.mode, ['orbit', 'free'], 'camera mode');
   return {
+    ...camera,
     yaw: wrapYaw(camera.yaw),
     pitch: clamp(camera.pitch, -PITCH_LIMIT, PITCH_LIMIT),
     zoom: clamp(camera.zoom, 0.25, 3),
-    autoOrbit: camera.autoOrbit,
+    mode: rangeMode === 'safe' ? 'orbit' : mode,
+    freeYaw: wrapYaw(camera.freeYaw),
+    freePitch: wrapYaw(camera.freePitch),
+    roll: wrapYaw(camera.roll),
+    freeZoom: clamp(camera.freeZoom, 0.1, 8),
   };
 }
 
 export function defaultDocument(appearance = 'dark') {
   return {
-    version: 2,
     parameters: { ...DEFAULTS },
     view: '3d',
     rangeMode: 'safe',
@@ -57,7 +87,6 @@ export function defaultDocument(appearance = 'dark') {
 
 /** Complete and partial documents share the same field normalization. */
 export function validateDocument(input) {
-  if (!input || input.version !== 2) throw new Error('Unsupported document version.');
   const doc = defaultDocument();
   applyFields(doc, fieldChanges(doc, input), 'after');
   return doc;
@@ -66,9 +95,6 @@ export function validateDocument(input) {
 /** Only these scalar fields (at most one nested group) participate in authored edits. */
 export function fieldChanges(document, patch) {
   fields(patch, document, 'document');
-  if (Object.hasOwn(patch, 'version') && patch.version !== document.version)
-    throw new Error('Unsupported document version.');
-
   const changes = [];
   const add = (group, key, after) => {
     const before = (group ? document[group] : document)[key];
@@ -94,10 +120,11 @@ export function fieldChanges(document, patch) {
         mode
       )
     );
-  if (patch.camera !== undefined) {
-    const keys = fields(patch.camera, CAMERA_DEFAULTS, 'camera');
-    const camera = normalizeCamera({ ...document.camera, ...patch.camera });
-    for (const key of keys) add('camera', key, camera[key]);
+  if (patch.camera !== undefined || mode !== document.rangeMode) {
+    const cameraPatch = patch.camera === undefined ? {} : patch.camera;
+    fields(cameraPatch, CAMERA_DEFAULTS, 'camera');
+    const camera = normalizeCamera({ ...document.camera, ...cameraPatch }, mode);
+    for (const key of Object.keys(camera)) add('camera', key, camera[key]);
   }
   return changes;
 }

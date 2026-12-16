@@ -30,6 +30,15 @@ const ICOSAHEDRON_VERTICES = [
   return [x / len, y / len, z / len];
 });
 
+// Adjacent unit-sphere vertices have the maximum dot product among distinct vertices.
+const ICOSAHEDRON_EDGES = [];
+for (const [a, [ax, ay, az]] of ICOSAHEDRON_VERTICES.entries()) {
+  for (let b = a + 1; b < ICOSAHEDRON_VERTICES.length; b++) {
+    const [bx, by, bz] = ICOSAHEDRON_VERTICES[b];
+    if (ax * bx + ay * by + az * bz > 0) ICOSAHEDRON_EDGES.push([a * 3, b * 3]);
+  }
+}
+
 /**
  * @typedef {object} ShapeContext
  * @property {number} sx Logical x.
@@ -39,8 +48,7 @@ const ICOSAHEDRON_VERTICES = [
  * @property {number} pixelScale CSS pixels per logical unit, for level of detail.
  *
  * @typedef {(ctx: CanvasRenderingContext2D, s: ShapeContext) => void} Shape
- * A shape appends particle subpaths. The renderer owns `beginPath` and `fill`, so
- * particles sharing an opacity are filled in one call.
+ * A shape appends particle subpaths. The renderer draws one path per opacity level.
  */
 
 /** Below this cluster radius (CSS pixels) the twelve sub-discs are indistinguishable. */
@@ -112,13 +120,48 @@ function icosahedron(ctx, { sx, sy, radius, time, pixelScale }) {
   }
 }
 
+/** @type {Shape} */
+function wireframe(ctx, { sx, sy, radius, time, pixelScale }) {
+  const clusterRadius = radius * 1.8;
+  if (clusterRadius * pixelScale < CLUSTER_LOD_RADIUS) {
+    traceDisc(ctx, sx, sy, clusterRadius * 0.5);
+    return;
+  }
+  tumble(time);
+  for (const [a, b] of ICOSAHEDRON_EDGES) {
+    ctx.moveTo(sx + tumbled[a] * clusterRadius, sy + tumbled[a + 1] * clusterRadius);
+    ctx.lineTo(sx + tumbled[b] * clusterRadius, sy + tumbled[b + 1] * clusterRadius);
+  }
+}
+
+function polygon(count, angle) {
+  const [[firstX, firstY], ...rest] = Array.from({ length: count }, (_, i) => {
+    const a = angle + (i * 2 * Math.PI) / count;
+    return [Math.cos(a), Math.sin(a)];
+  });
+  /** @type {Shape} */
+  return (ctx, { sx, sy, radius }) => {
+    ctx.moveTo(sx + firstX * radius, sy + firstY * radius);
+    for (const [x, y] of rest) ctx.lineTo(sx + x * radius, sy + y * radius);
+    ctx.closePath();
+  };
+}
+
+const shapes = Object.freeze({
+  disc,
+  icosahedron,
+  triangle: polygon(3, -Math.PI / 2),
+  square: polygon(4, -Math.PI / 4),
+  diamond: polygon(4, 0),
+  wireframe,
+});
+
 /**
  * @param {string} id
  * @returns {Shape}
  * @throws {Error} If `id` is not registered.
  */
 export function getShape(id) {
-  if (id === 'disc') return disc;
-  if (id === 'icosahedron') return icosahedron;
-  throw new Error(`Unknown particle shape "${id}".`);
+  if (!Object.hasOwn(shapes, id)) throw new Error(`Unknown particle shape "${id}".`);
+  return shapes[id];
 }

@@ -184,6 +184,14 @@ describe('chronological population and fades', () => {
     expect(s.seq).toBe(seq + 1);
     expect(live(s)).toHaveLength(12);
   });
+  it('keeps periodic deadlines on their grid across a long fixed-step render', () => {
+    const s = make({ circleInterval: 0.3, maxRings: 1, numPoints: 3, fadeDuration: 0 });
+    const fps = 30;
+    const births = 14000;
+    for (let frame = 1; frame <= births * 9; frame++) s.advance(frame / fps - s.time);
+    expect(s.seq).toBe(births);
+    expect(s.nextSpawnAt).toBe((births + 1) * 0.3);
+  });
   it('evicts the oldest live rings, wraps radial slots, and preserves contiguous identities', () => {
     const s = make({ circleInterval: 0.2, ringSpacing: 0.25, innerRatio: 0.5, maxRings: 4 });
     run(s, 2);
@@ -225,4 +233,22 @@ it('preserves the Experimental population until switching to Safe, then trims im
   expect(
     make({ spawnMode: 'static', ringCount: 48, numPoints: 240 }, 'experimental').particleCount
   ).toBe(48 * 240);
+});
+
+it('freezes each fade duration and starts an interrupted exit from actual opacity', () => {
+  const s = make({ circleInterval: 0.2, maxRings: 1, fadeDuration: 1.2 });
+  s.restart('intro');
+  run(s, 0.3);
+  const appearing = s.rings.at(-1);
+  expect(appearing.opacity).toBeCloseTo(1 / 12, 12);
+  change(s, { fadeDuration: 0.4 });
+  run(s, 0.15);
+  expect(appearing.lifecycle).toBe('leaving');
+  expect(appearing.opacity).toBeCloseTo(0.875 / 6, 12);
+});
+it('removes outgoing rings immediately at a zero-duration birth', () => {
+  const s = make({ maxRings: 1, fadeDuration: 0 });
+  s.spawn();
+  expect(s.rings).toHaveLength(1);
+  expect(s.rings[0]).toMatchObject({ seq: 1, opacity: 1, lifecycle: 'steady' });
 });

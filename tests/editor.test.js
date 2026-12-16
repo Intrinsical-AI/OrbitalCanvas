@@ -94,10 +94,6 @@ it('uses one live pose; automatic orbit never enters a parameter transaction', (
   expect(document.camera.yaw).toBe(yaw);
   undo(true);
   expect(document.camera.yaw).toBe(yaw);
-  const snapshot = artwork.snapshot();
-  expect(snapshot.camera.yaw).toBe(yaw);
-  artwork.advance(0.1);
-  expect(snapshot.camera.yaw).toBe(yaw);
 });
 
 it('manual yaw undo restores the gesture start, whereas zoom undo keeps later yaw', () => {
@@ -171,4 +167,16 @@ it('presets are full parameters, keep view/camera/appearance, and restore the li
   action(defaultDocument());
   expect(artwork.projector.id).toBe('3d');
   expect(doc.camera).toEqual(CAMERA_DEFAULTS);
+});
+
+it('makes Safe an undoable return to the preserved orbital pose', () => {
+  const doc = validateDocument({
+    rangeMode: 'experimental',
+    camera: { yaw: 0.7, zoom: 2, mode: 'free', x: 2, freePitch: 2.9, freeZoom: 8 },
+  });
+  const { action, undo } = setup(doc);
+  action({ rangeMode: 'safe' });
+  expect(doc.camera).toMatchObject({ mode: 'orbit', yaw: 0.7, zoom: 2 });
+  undo();
+  expect(doc.camera).toMatchObject({ mode: 'free', x: 2, freePitch: 2.9, freeZoom: 8 });
 });

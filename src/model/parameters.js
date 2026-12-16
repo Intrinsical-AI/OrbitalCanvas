@@ -29,14 +29,23 @@ export const PARAMETERS = {
     spawnMode: 'generative',
   }),
   circleInterval: number(0.8, 0.2, 6, 0.1, 15, { spawnMode: 'generative' }),
+  fadeDuration: number(1, 0, 1.2, 0.01, 6, { spawnMode: 'generative' }),
   // Safe reserves six slots for outgoing rings: (25 + 6) × 128 < 4000.
   maxRings: number(12, 1, 25, 1, 48, { spawnMode: 'generative' }),
   ringCount: number(12, 1, 28, 1, 48, { spawnMode: 'static' }),
   edgeFrequency: number(3500, 200, 7000, 100, 12000),
   trailHalfLife: number(0.12, 0, 1, 0.01, 3),
   color: { kind: 'color', value: 'auto' },
-  shape: choice('icosahedron', ['icosahedron', 'disc']),
+  shape: choice('icosahedron', [
+    'icosahedron',
+    'disc',
+    'triangle',
+    'square',
+    'diamond',
+    'wireframe',
+  ]),
   chromaticChords: { kind: 'boolean', value: false },
+  continuousChords: { kind: 'boolean', value: false },
   glow: { kind: 'boolean', value: false },
 };
 export const DEFAULTS = Object.freeze(
@@ -164,7 +173,8 @@ export function varyValues(parameters, mode, strength, rng = Math.random) {
     Object.entries(PARAMETERS)
       .filter(
         ([, spec]) =>
-          spec.kind === 'number' && (!spec.spawnMode || spec.spawnMode === parameters.spawnMode)
+          spec.kind === 'number' &&
+          (!('spawnMode' in spec) || !spec.spawnMode || spec.spawnMode === parameters.spawnMode)
       )
       .map(([key]) => {
         const { min, max } = rangeBounds(key, mode);

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   tracks: [],
   emit: true,
   notify: null,
+  metadata: null,
   buffer: new ArrayBuffer(1),
 }));
 vi.mock('mediabunny', () => ({
@@ -30,7 +31,7 @@ vi.mock('mediabunny', () => ({
       if (!mocks.accept(this.options.codec, this.options.fullCodecString))
         throw new Error('Unsupported encoder');
       await mocks.add(...args);
-      if (mocks.emit) this.options.onEncodedPacket({ data: { byteLength: 1 } });
+      if (mocks.emit) this.options.onEncodedPacket({ data: { byteLength: 1 } }, mocks.metadata?.());
     }
   },
   Output: class {
@@ -59,13 +60,21 @@ const strings = () => mocks.sources.map((s) => s.options.fullCodecString);
 const accept = (codec) => mocks.accept.mockImplementation((candidate) => candidate === codec);
 const acceptProfile = (prefix) =>
   mocks.accept.mockImplementation((codec, string) => codec === 'avc' && string.startsWith(prefix));
-function input(encoding, overrides = {}) {
+function input(encoding, { fps = 30, frameCount = 2 * fps, ...overrides } = {}) {
+  const consume = vi.fn();
+  function* frames() {
+    for (let index = 0; index < frameCount; index++) {
+      consume(index);
+      yield { index, time: index / fps };
+    }
+  }
   return {
     canvas,
     encoding,
-    fps: 30,
-    duration: 2,
-    renderFrame: vi.fn(),
+    fps,
+    frameCount,
+    frames: frames(),
+    consume,
     onProgress: vi.fn(),
     onPhase: vi.fn(),
     ...overrides,
@@ -83,6 +92,7 @@ beforeEach(() => {
   mocks.accept.mockReset().mockReturnValue(true);
   mocks.sources.length = mocks.tracks.length = 0;
   mocks.emit = true;
+  mocks.metadata = null;
   mocks.buffer = new ArrayBuffer(1);
 });
 afterEach(() => vi.restoreAllMocks());
@@ -114,7 +124,7 @@ it('selects a working constrained baseline profile and reuses its exact encoder 
   expect(strings()).toEqual(['avc1.4d002a', 'avc1.64002a', 'avc1.42e02a']);
   expect(encoding.options.fullCodecString).toBe('avc1.42e02a');
   const probe = mocks.sources.at(-1);
-  await encode(input(encoding, { fps: 60, duration: 1 }));
+  await encode(input(encoding, { fps: 60, frameCount: 60 }));
   expect(mocks.sources.at(-1).options).toEqual({
     ...probe.options,
     onEncodedPacket: expect.any(Function),
@@ -123,6 +133,45 @@ it('selects a working constrained baseline profile and reuses its exact encoder 
 it('stops probing as soon as Main works', async () => {
   expect((await select()).codec).toBe('avc');
   expect(strings()).toEqual(['avc1.4d0028']);
+});
+
+it('repairs metadata in the probe and the final output before the muxer sees it', async () => {
+  const original =
+    '014d401e0301001867674d401eeca0e857dd420000030002003d09001e2c5b2c0100056868ebecb2';
+  const fixed = '014d401effe10017674d401eeca0e857dd420000030002003d09001e2c5b2c01000468ebecb2';
+  const configs = [];
+  mocks.metadata = () => {
+    const config = { description: Buffer.from(original, 'hex') };
+    configs.push(config);
+    return { decoderConfig: config };
+  };
+  const encoding = await select();
+  await encode(input(encoding, { fps: 30, frameCount: 30 }));
+  expect(configs).toHaveLength(31);
+  expect(configs.map(({ description }) => Buffer.from(description).toString('hex'))).toEqual(
+    Array(31).fill(fixed)
+  );
+});
+
+it('rejects invalid H.264 metadata without changing the configured fallback policy', async () => {
+  mocks.metadata = () => ({ decoderConfig: { description: Uint8Array.of(1) } });
+  const failure = vi.fn();
+  expect(await select({}, failure)).toBeNull();
+  expect(mocks.cancel).toHaveBeenCalledTimes(3);
+  expect(mocks.finalize).not.toHaveBeenCalled();
+  expect(failure).toHaveBeenCalledWith(
+    expect.objectContaining({ reason: expect.stringContaining('invalid H.264 configuration') })
+  );
+  expect((await select({ format: 'auto' })).codec).toBe('av1');
+});
+
+it('rejects invalid metadata emitted during finalization', async () => {
+  const encoding = await select();
+  mocks.finalize.mockImplementation(async () =>
+    mocks.notify({ data: { byteLength: 1 } }, { decoderConfig: { description: Uint8Array.of(1) } })
+  );
+  await expect(encode(input(encoding))).rejects.toThrow('invalid H.264 configuration');
+  expect(mocks.cancel).toHaveBeenCalledOnce();
 });
 it('reports finalized probes without encoded packets', async () => {
   mocks.emit = false;
@@ -150,7 +199,7 @@ it.each([
     accept(codec);
     const encoding = await select({ fps, format: 'auto' });
     const probe = mocks.sources.at(-1);
-    const result = await encode(input(encoding, { fps, duration: 1 }));
+    const result = await encode(input(encoding, { fps, frameCount: fps }));
     const output = mocks.sources.at(-1);
     for (const source of [probe, output]) {
       expect(source.canvas).toBe(canvas);
@@ -193,21 +242,21 @@ it.each(['vp9', 'vp8'])(
     expect(selected.options.keyFrameInterval).toBe(2);
     expect(mocks.add).toHaveBeenCalledWith(0, 1 / 120);
     expect(mocks.finalize).toHaveBeenCalledOnce();
-    const result = await encode(input(selected, { fps: 120, duration: 1 }));
+    const result = await encode(input(selected, { fps: 120, frameCount: 120 }));
     expect(result).toMatchObject({ mimeType: 'video/webm', extension: 'webm' });
   }
 );
 it.each([24, 30, 60, 120])(
-  'encodes exactly duration × %i FPS with time zero as the first frame',
+  'encodes exactly 31 frames at %i FPS with time zero as the first frame',
   async (fps) => {
     const encoding = await prepared();
-    const job = input(encoding, { fps });
+    const job = input(encoding, { fps, frameCount: 31 });
     const result = await encode(job);
-    expect(job.renderFrame).toHaveBeenCalledTimes(2 * fps);
-    expect(job.renderFrame).toHaveBeenNthCalledWith(1, 0);
-    expect(job.renderFrame).toHaveBeenLastCalledWith(1 / fps);
+    expect(job.consume).toHaveBeenCalledTimes(31);
+    expect(job.consume).toHaveBeenNthCalledWith(1, 0);
+    expect(job.consume).toHaveBeenLastCalledWith(30);
     expect(mocks.add).toHaveBeenNthCalledWith(1, 0, 1 / fps);
-    expect(mocks.add.mock.calls.at(-1)[0]).toBeCloseTo((2 * fps - 1) / fps, 12);
+    expect(mocks.add.mock.calls.at(-1)[0]).toBeCloseTo(30 / fps, 12);
     expect(job.onProgress).toHaveBeenLastCalledWith(1);
     expect(job.onPhase).toHaveBeenCalledWith('finalizing');
     expect(mocks.finalize).toHaveBeenCalledOnce();
@@ -256,8 +305,10 @@ it('cancels output after rendering fails', async () => {
   await expect(
     encode(
       input(encoding, {
-        renderFrame: () => {
-          throw error;
+        frames: {
+          [Symbol.iterator]() {
+            throw error;
+          },
         },
       })
     )

@@ -15,11 +15,49 @@ import {
   selectableShare,
 } from './helpers.js';
 import { readFileSync } from 'node:fs';
+import { CAMERA_DEFAULTS } from '../../src/model/document.js';
 const inventory = JSON.parse(
   readFileSync(new URL('../fixtures/compositions.json', import.meta.url))
 );
-const authoredParameters = (parameters) =>
-  Object.fromEntries(Object.entries(parameters).filter(([key]) => key !== 'fadeDuration'));
+
+test('opening a saved composition preserves the complete original storage', async ({ page }) => {
+  const documentKey = 'orbital-canvas:document:v2';
+  const preferencesKey = 'orbital-canvas:preferences:v2';
+  const entries = {
+    [documentKey]: JSON.stringify(inventory.document, null, 2),
+    [preferencesKey]:
+      '{ "shortcuts": false, "groups": { "form": true, "motion": 1 }, "authored": { "notes": "preserve" } }',
+    [documentKey + ':recovery:1']: 'Earlier composition',
+    [preferencesKey + ':recovery:1']: 'Earlier preferences',
+  };
+  await page.addInitScript((values) => {
+    for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);
+    window.testStorageWrites = [];
+    for (const method of ['setItem', 'removeItem', 'clear']) {
+      const original = Storage.prototype[method];
+      Storage.prototype[method] = function (...args) {
+        window.testStorageWrites.push([method, args[0]]);
+        return original.apply(this, args);
+      };
+    }
+  }, entries);
+  await openEditor(page, '');
+  await expect(page.locator('#numPointsControl')).toHaveValue(String(inventory.defaults.numPoints));
+  const state = await page.evaluate(() => ({
+    entries: Object.fromEntries(Object.entries(localStorage)),
+    writes: window.testStorageWrites,
+  }));
+  expect(state).toEqual({ entries, writes: [] });
+  await editPanel(page);
+  await page.getByText('Motion', { exact: true }).click();
+  await expect
+    .poll(() => page.evaluate((key) => localStorage.getItem(key), preferencesKey + ':recovery:2'))
+    .toBe(entries[preferencesKey]);
+  const saved = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage)));
+  expect(saved[documentKey]).toBe(entries[documentKey]);
+  expect(saved[preferencesKey + ':recovery:1']).toBe(entries[preferencesKey + ':recovery:1']);
+  expect(JSON.parse(saved[preferencesKey]).groups).toEqual({ form: true, motion: true });
+});
 
 test('no-op and cancelled gestures preserve the link; effective commits persist once', async ({
   page,
@@ -145,7 +183,7 @@ test('presets keep the inventory, restore lifecycle and reapply without artifici
   );
   await expect(page.locator('#restartButton')).toHaveText('Restart composition');
   await page.locator('#presetsButton').click();
-  await expect(page.locator('#exploreTab')).toHaveText('Presets');
+  await expect(page.locator('#inspectorTitle')).toHaveText('Presets');
   await expect(page.locator('#presetCards button')).toHaveCount(4);
   await expect
     .poll(() =>
@@ -170,7 +208,8 @@ test('presets keep the inventory, restore lifecycle and reapply without artifici
   await expect(page.locator('#restartButton')).toHaveText('Restart introduction');
   let doc = await storedDocument(page);
   expect(doc.parameters).toEqual({
-    ...authoredParameters(inventory.defaults),
+    ...inventory.defaults,
+    continuousChords: false,
     ...inventory.presets[1].values,
   });
   expect(doc).toMatchObject({
@@ -417,8 +456,8 @@ test('reset document restores the full document without resetting preferences', 
   await expect(page.locator('#sizeControl')).toHaveValue('3');
   const expected = {
     ...inventory.document,
-    parameters: authoredParameters(inventory.document.parameters),
-    camera: { ...inventory.document.camera, autoOrbit: false },
+    parameters: { ...inventory.document.parameters, continuousChords: false },
+    camera: { ...CAMERA_DEFAULTS, ...inventory.document.camera, autoOrbit: false },
   };
   expect(await storedDocument(page)).toEqual(expected);
   expect(await writes(page)).toBe(1);
@@ -489,6 +528,7 @@ test('recenter commands are no-ops in 2D and work again in 3D', async ({ page })
   expect((await storedDocument(page)).camera.zoom).toBe(2);
   await inspectorRecenter.click();
   expect((await storedDocument(page)).camera).toEqual({
+    ...CAMERA_DEFAULTS,
     ...inventory.document.camera,
     autoOrbit: false,
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Camera, orbitPatch, zoomPatch } from '../src/view/camera.js';
+import { Camera, flyPatch, freeCameraPatch, orbitPatch, zoomPatch } from '../src/view/camera.js';
 import { defaultDocument, validateDocument } from '../src/model/document.js';
 import { createProjector } from '../src/view/projectors.js';
 
@@ -205,5 +205,79 @@ describe('Camera', () => {
     expect(out.x).toBeCloseTo(-20 / 400, 10);
     expect(out.y).toBeCloseTo(90 / 400, 10);
     expect(out.z).toBeCloseTo(40 / 400, 10);
+  });
+});
+
+describe('Free camera', () => {
+  const withCamera = (camera) =>
+    new Camera(
+      validateDocument({ ...defaultDocument(), rangeMode: 'experimental', camera }).camera
+    );
+
+  it('matches the orbital projection on entry and suspends the orbital clock', () => {
+    for (const pose of [
+      { yaw: 0.8, pitch: 0.6, zoom: 2.45 },
+      { yaw: -1.7, pitch: -(89 * Math.PI) / 180, zoom: 0.25 },
+    ]) {
+      const camera = withCamera(pose);
+      const projector = createProjector('3d', camera);
+      projector.configure(VIEWPORT);
+      const point = vec3(70, 120, -40);
+      const orbit = project(projector, point);
+      Object.assign(camera.pose, freeCameraPatch(camera.pose));
+      const flying = project(projector, point);
+      for (const key of ['sx', 'sy', 'depth', 'scale'])
+        expect(flying[key]).toBeCloseTo(orbit[key], 10);
+      camera.advance(1, true);
+      expect(camera.pose.yaw).toBe(pose.yaw);
+    }
+  });
+
+  it('moves along its own axes and zooms without translating', () => {
+    const pose = withCamera({
+      mode: 'free',
+      x: 0,
+      y: 0,
+      z: 1,
+      freeYaw: Math.PI / 2,
+      freePitch: 0,
+      roll: 0,
+    }).pose;
+    const advance = flyPatch(pose, 0, 0, 1);
+    expect(advance.x).toBeCloseTo(-1);
+    expect(advance.y).toBeCloseTo(0);
+    expect(advance.z).toBeCloseTo(1);
+    expect(zoomPatch(pose, 0.5)).toEqual({ freeZoom: 2 });
+    expect(orbitPatch(pose, 100, -100)).toEqual({ freeYaw: Math.PI / 2 - 0.5, freePitch: 0.5 });
+  });
+
+  it('clips a segment at the near plane before dividing by perspective depth', () => {
+    const camera = withCamera({
+      mode: 'free',
+      x: 0,
+      y: 0,
+      z: 0,
+      freeYaw: 0,
+      freePitch: 0,
+      roll: 0,
+    });
+    const projector = createProjector('3d', camera);
+    projector.configure(VIEWPORT);
+    const front = project(projector, { x: 0, y: 0, z: -0.15 });
+    const back = project(projector, { x: 0.1, y: 0, z: 0.05 });
+    const atPlane = project(projector, { x: 0.05, y: 0, z: -0.05 });
+    expect(front.visible).toBe(true);
+    expect(back.visible).toBe(false);
+    expect(projector.canConnect(front, back)).toBe(true);
+    expect(projector.canConnect(back, back)).toBe(false);
+    const path = [];
+    projector.traceSegment(
+      { moveTo: (...xy) => path.push(xy), lineTo: (...xy) => path.push(xy) },
+      front,
+      back
+    );
+    expect(path[0]).toEqual([front.sx, front.sy]);
+    expect(path[1][0]).toBeCloseTo(atPlane.sx, 10);
+    expect(path[1][1]).toBeCloseTo(atPlane.sy, 10);
   });
 });

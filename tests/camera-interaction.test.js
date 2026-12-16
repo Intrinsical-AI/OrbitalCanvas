@@ -321,3 +321,44 @@ it.each(['pointer', 'wheel'])(
     expect(editor.document.parameters.size).toBe(3);
   }
 );
+
+it('includes the release position in one undoable drag and does not apply a cancelled release', () => {
+  const { editor, pointer, persist } = setup();
+  const yaw = editor.document.camera.yaw;
+  pointer('pointerdown', 1, 200, 200);
+  pointer('pointermove', 1, 210, 200);
+  pointer('pointerup', 1, 240, 200);
+  expect(editor.document.camera.yaw).toBeCloseTo(yaw + 0.2, 12);
+  expect(persist).toHaveBeenCalledOnce();
+  editor.undo();
+  expect(editor.document.camera.yaw).toBe(yaw);
+  pointer('pointerdown', 1, 200, 200);
+  pointer('pointercancel', 1, 240, 200);
+  expect(editor.document.camera.yaw).toBe(yaw);
+  expect(persist).toHaveBeenCalledOnce();
+});
+
+it('applies the last pinch delta without jumping when the remaining pointer resumes dragging', () => {
+  const { editor, pointer, persist } = setup();
+  const { yaw, zoom } = editor.document.camera;
+  pointer('pointerdown', 1, 100, 100);
+  pointer('pointerdown', 2, 200, 100);
+  pointer('pointerup', 2, 250, 100);
+  expect(editor.document.camera.zoom).toBeCloseTo(zoom * 1.5, 12);
+  expect(persist).not.toHaveBeenCalled();
+  pointer('pointerup', 1, 110, 100);
+  expect(editor.document.camera.yaw).toBeCloseTo(yaw + 0.05, 12);
+  expect(persist).toHaveBeenCalledOnce();
+});
+
+it('leaves modified wheel gestures for the browser', () => {
+  const { editor, canvas, interaction, persist } = setup();
+  const before = structuredClone(editor.document.camera);
+  for (const modifier of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey']) {
+    const event = emit(canvas, 'wheel', { deltaY: 40, [modifier]: true });
+    expect(event.defaultPrevented).toBe(false);
+  }
+  expect(interaction.active).toBe(false);
+  expect(editor.document.camera).toEqual(before);
+  expect(persist).not.toHaveBeenCalled();
+});

@@ -6,7 +6,14 @@ import {
   fromDisplay,
 } from '../model/parameters.js';
 import { PALETTES } from '../view/artwork.js';
-import { setAttribute, setProperty, setPressed, setText } from './dom.js';
+import {
+  cancelNumberEdit,
+  readNumber,
+  setAttribute,
+  setProperty,
+  setPressed,
+  setText,
+} from './dom.js';
 
 // Presentation only. Domains, defaults and units conversion come from the model.
 const SECTIONS = { form: 'Form', motion: 'Motion', style: 'Style' };
@@ -21,9 +28,11 @@ const FIELDS = [
   ['innerRatio', 'Inner hole', 'form', '%'],
   ['ringSpacing', 'Ring spacing', 'form', '%'],
   ['circleInterval', 'Spawn interval', 'motion', ' s'],
+  ['fadeDuration', 'Ring fade', 'motion', ' s'],
   ['maxRings', 'Ring budget', 'form'],
   ['ringCount', 'Ring count', 'form'],
   ['edgeFrequency', 'Chord change interval', 'motion', ' ms'],
+  ['continuousChords', 'Keep chords visible', 'motion'],
   ['color', 'Particle colour', 'style'],
   ['shape', 'Particle shape', 'style'],
   ['chromaticChords', 'Chromatic chords', 'style'],
@@ -39,7 +48,7 @@ const ADJUST_KEYS = [
   'PageUp',
   'PageDown',
 ];
-const CHORD_FIELDS = ['lineWidth', 'chromaticChords', 'edgeFrequency'];
+const CHORD_FIELDS = ['lineWidth', 'chromaticChords', 'edgeFrequency', 'continuousChords'];
 const CHORD_HINT_ID = 'chordSettingsHint';
 const CONTRAST_NOTE_ID = 'colorContrastNote';
 // WCAG 2.2 minimum contrast for graphical objects. Informative only: never changes the colour.
@@ -78,7 +87,22 @@ export class Controls {
     this.listeners = new AbortController();
     this.fields = [];
     this.groups = new Map();
+    this.rangeDrag = null;
+    for (const type of ['pointerup', 'pointercancel'])
+      this.on(window, type, ({ pointerId }) => {
+        const drag = this.rangeDrag;
+        if (!drag || drag.pointerId !== pointerId) return;
+        if (!drag.retired) this.rangeDrag = null;
+        else
+          setTimeout(() => {
+            // The browser can dispatch the final range change on pointer release.
+            if (this.rangeDrag === drag) this.rangeDrag = null;
+          }, 0);
+      });
     this.build(groups);
+  }
+  retireRangeDrag() {
+    if (this.rangeDrag) this.rangeDrag.retired = true;
   }
   on(element, name, handler) {
     element.addEventListener(name, handler, { signal: this.listeners.signal });
@@ -125,7 +149,7 @@ export class Controls {
       const label = document.createElement(spec.kind === 'choice' ? 'span' : 'label');
       label.className = 'control__label';
       if (spec.kind === 'choice') label.id = key + 'Label';
-      else label.htmlFor = id;
+      else /** @type {HTMLLabelElement} */ (label).htmlFor = id;
       label.textContent = title;
       const reset = document.createElement('button');
       reset.type = 'button';
@@ -147,11 +171,16 @@ export class Controls {
         numeric.setAttribute('aria-label', title + ' value');
         this.on(numeric, 'change', () => this.numeric(key, numeric, change));
         this.on(numeric, 'keydown', (event) => {
-          if (event.key === 'Enter' && !event.isComposing && !event.defaultPrevented) {
-            this.numeric(key, numeric, change);
-            numeric.blur();
-            input.focus();
-          }
+          if (event.isComposing || event.defaultPrevented) return;
+          const { parameters, rangeMode } = this.document;
+          if (
+            cancelNumberEdit(event, numeric, String(displayValue(key, parameters[key], rangeMode)))
+          )
+            return;
+          if (event.key !== 'Enter') return;
+          event.preventDefault();
+          this.numeric(key, numeric, change);
+          input.focus();
         });
         const suffix = document.createElement('span');
         suffix.className = 'control__unit';
@@ -163,8 +192,19 @@ export class Controls {
         head.append(numeric, suffix, reset);
         input = document.createElement('input');
         input.type = 'range';
-        this.on(input, 'pointerdown', () => this.callbacks.begin(title));
-        this.on(input, 'pointercancel', () => this.callbacks.cancel());
+        const restoreRetiredDrag = () => {
+          if (this.rangeDrag?.input !== input || !this.rangeDrag.retired) return false;
+          const { parameters, rangeMode } = this.document;
+          input.value = String(displayValue(key, parameters[key], rangeMode));
+          return true;
+        };
+        this.on(input, 'pointerdown', ({ pointerId }) => {
+          this.rangeDrag = { input, pointerId, retired: false };
+          this.callbacks.begin(title);
+        });
+        this.on(input, 'pointercancel', () => {
+          if (!restoreRetiredDrag()) this.callbacks.cancel();
+        });
         const keys = new Set();
         this.on(input, 'keydown', (event) => {
           if (
@@ -175,6 +215,7 @@ export class Controls {
             !event.metaKey &&
             !event.altKey
           ) {
+            if (this.rangeDrag?.input === input) this.rangeDrag = null;
             keys.add(event.code);
             this.callbacks.begin(title);
           }
@@ -182,11 +223,12 @@ export class Controls {
         this.on(input, 'keyup', (event) => {
           if (keys.delete(event.code) && !keys.size) this.callbacks.commit();
         });
-        this.on(input, 'input', () =>
-          change(fromDisplay(key, input.value, this.document.rangeMode), false)
-        );
+        this.on(input, 'input', () => {
+          if (!restoreRetiredDrag())
+            change(fromDisplay(key, input.value, this.document.rangeMode), false);
+        });
         this.on(input, 'change', () => {
-          if (!keys.size) this.callbacks.commit();
+          if (!restoreRetiredDrag() && !keys.size) this.callbacks.commit();
         });
         this.on(input, 'blur', () => {
           keys.clear();
@@ -258,10 +300,10 @@ export class Controls {
   }
   numeric(key, input, change) {
     const doc = this.document;
-    const value =
-      !input.value.trim() || !Number.isFinite(Number(input.value))
-        ? doc.parameters[key]
-        : fromDisplay(key, input.value, doc.rangeMode);
+    const number = readNumber(input);
+    const value = Number.isFinite(number)
+      ? fromDisplay(key, number, doc.rangeMode)
+      : doc.parameters[key];
     input.value = String(displayValue(key, value, doc.rangeMode));
     if (value !== doc.parameters[key]) change(value);
   }

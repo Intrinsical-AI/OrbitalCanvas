@@ -10,7 +10,7 @@ function pointOnRing(ring, index, count) {
  * @param {object} [overrides]
  */
 function ring(overrides = {}) {
-  const value = { ...createRing(0, 0, 0, false), radius: 100, ...overrides };
+  const value = { ...createRing(0, 0, 0, 0), radius: 100, ...overrides };
   value.planeCos = Math.cos(value.angle);
   value.planeSin = Math.sin(value.angle);
   value.phaseCos = Math.cos(value.phase);

@@ -33,14 +33,12 @@ function storage(entries = {}) {
 
 describe('the authored inventory', () => {
   it('preserves the exact baseline defaults, presets, ranges and current document', () => {
-    const authored = (parameters) =>
-      Object.fromEntries(Object.entries(parameters).filter(([key]) => key !== 'fadeDuration'));
-    expect(DEFAULTS).toEqual(authored(inventory.defaults));
+    expect(DEFAULTS).toMatchObject(inventory.defaults);
     expect(PRESETS).toEqual(inventory.presets);
-    expect(defaultDocument()).toEqual({
-      ...inventory.document,
-      parameters: authored(inventory.document.parameters),
-    });
+    const { version, ...document } = inventory.document;
+    expect(version).toBe(2);
+    expect(defaultDocument()).toMatchObject(document);
+    expect(defaultDocument()).not.toHaveProperty('version');
     for (const [key, [safe, experimental]] of Object.entries(inventory.ranges)) {
       expect(rangeBounds(key, 'safe')).toEqual(safe);
       expect(rangeBounds(key, 'experimental')).toEqual(experimental);
@@ -109,76 +107,36 @@ describe('the authored inventory', () => {
 });
 
 describe('current document persistence', () => {
-  it('converts the fixed fade constant once, after preserving the original bytes', () => {
-    const historical = structuredClone(inventory.document);
-    historical.parameters.numPoints = 88;
-    historical.camera.zoom = 1.6;
-    const raw = JSON.stringify(historical, null, 2);
-    const recovery = DOC_KEY + ':recovery:2';
-    const store = storage({ [DOC_KEY]: raw, [DOC_KEY + ':recovery:1']: 'earlier recording' });
-    const writes = [];
-    const setItem = store.setItem;
-    store.setItem = (key, value) => {
-      writes.push(key);
-      setItem(key, value);
+  it('opens the current composition and links without writes, including an authored fade', () => {
+    const saved = structuredClone(inventory.document);
+    saved.parameters.numPoints = 88;
+    saved.camera.zoom = 1.6;
+    const raw = JSON.stringify(saved, null, 2);
+    const entries = {
+      [DOC_KEY]: raw,
+      [DOC_KEY + ':recovery:1']: 'earlier recording',
+      [PREFS_KEY]: '{"shortcuts":false,"extra":"preserve"}',
     };
-    const converted = structuredClone(historical);
-    delete converted.parameters.fadeDuration;
-    const expected = { document: validateDocument(converted), source: 'storage' };
+    const store = storage(entries);
+    store.setItem = () => {
+      throw new Error('Opening must not write');
+    };
 
     expect(loadDocument('#v=2&numPoints=24', 'dark', store)).toMatchObject({
       document: { parameters: { numPoints: 24 } },
       source: 'link',
     });
-    expect(writes).toEqual([]);
-    expect(store.data.get(DOC_KEY)).toBe(raw);
-    expect(loadDocument('', 'dark', store)).toEqual(expected);
-    expect(JSON.parse(store.data.get(DOC_KEY))).toEqual(converted);
-    expect(store.data.get(recovery)).toBe(raw);
-    expect(store.data.get(DOC_KEY + ':recovery:1')).toBe('earlier recording');
-    expect(loadDocument('', 'dark', store)).toEqual(expected);
-    expect(writes).toEqual([recovery, DOC_KEY]);
-  });
-
-  it.each(['recovery', 'document'])('opens the composition when the %s write fails', (stage) => {
-    const historical = structuredClone(inventory.document);
-    historical.parameters.numPoints = 88;
-    const raw = JSON.stringify(historical);
-    const store = storage({ [DOC_KEY]: raw });
-    const setItem = store.setItem;
-    store.setItem = (key, value) => {
-      if ((key === DOC_KEY ? 'document' : 'recovery') === stage) throw new Error('Quota exceeded');
-      setItem(key, value);
-    };
-
     expect(loadDocument('', 'dark', store)).toMatchObject({
-      document: { parameters: { numPoints: 88 } },
-      source: 'storage',
-      error: expect.stringContaining('Quota exceeded'),
-    });
-    expect(store.data.get(DOC_KEY)).toBe(raw);
-    if (stage === 'document') expect(store.data.get(DOC_KEY + ':recovery:1')).toBe(raw);
-
-    store.setItem = setItem;
-    delete historical.parameters.fadeDuration;
-    expect(loadDocument('', 'dark', store)).toEqual({
-      document: validateDocument(historical),
+      document: { parameters: { numPoints: 88, fadeDuration: 1 }, camera: { zoom: 1.6 } },
       source: 'storage',
     });
-    expect(store.data).toEqual(
-      new Map([
-        [DOC_KEY, JSON.stringify(historical)],
-        [DOC_KEY + ':recovery:1', raw],
-      ])
-    );
+    expect(readPreferences(store).shortcuts).toBe(false);
+    expect(store.data).toEqual(new Map(Object.entries(entries)));
   });
 
-  it.each([
-    ['conversion', (store) => loadDocument('', 'dark', store)],
-    ['save', (store) => storeDocument(defaultDocument(), store)],
-  ])('preserves a composition saved by another tab during %s recovery', (_, write) => {
-    const raw = JSON.stringify(inventory.document);
-    const newer = defaultDocument('light');
+  it('preserves a composition saved by another tab during recovery', () => {
+    const raw = 'unreadable';
+    const newer = { version: 2, ...defaultDocument('light') };
     newer.parameters.numPoints = 33;
     const store = storage({ [DOC_KEY]: raw });
     const setItem = store.setItem;
@@ -187,7 +145,10 @@ describe('current document persistence', () => {
       if (key === DOC_KEY + ':recovery:1') setItem(DOC_KEY, JSON.stringify(newer));
     };
 
-    expect(write(store)).toMatchObject({ error: expect.stringContaining('changed') });
+    expect(storeDocument(defaultDocument(), store)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('changed'),
+    });
     expect(store.data.get(DOC_KEY)).toBe(JSON.stringify(newer));
     expect(store.data.get(DOC_KEY + ':recovery:1')).toBe(raw);
   });
@@ -205,7 +166,7 @@ describe('current document persistence', () => {
       glow: true,
       chromaticChords: true,
     });
-    doc.camera = { yaw: 1.2, pitch: -0.3, zoom: 2, autoOrbit: false };
+    Object.assign(doc.camera, { yaw: 1.2, pitch: -0.3, zoom: 2, autoOrbit: false });
     const decoded = decodeDocument(encodeDocument(doc));
     expect(decoded.parameters).toEqual(doc.parameters);
     expect(decoded.view).toBe(doc.view);
@@ -238,7 +199,6 @@ describe('current document persistence', () => {
   );
   it.each([
     ['numpoints=40', 'Unknown link parameter "numpoints".'],
-    ['fadeDuration=2', 'Unknown link parameter "fadeDuration".'],
     ['numPoints=24&numPoints=118', 'Duplicate link parameter "numPoints".'],
     ['v=2', 'Duplicate link parameter "v".'],
   ])('rejects noncanonical link fields %s', (fragment, message) => {
@@ -252,9 +212,10 @@ describe('current document persistence', () => {
     expect(() =>
       validateDocument({ ...doc, parameters: { ...doc.parameters, unknown: 1 } })
     ).toThrow(/unknown.*"unknown"/i);
-    expect(() =>
-      validateDocument({ ...doc, parameters: { ...doc.parameters, fadeDuration: 4 } })
-    ).toThrow(/fadeDuration/);
+    expect(decodeDocument('#v=2&fadeDuration=4').parameters.fadeDuration).toBe(1.2);
+    expect(decodeDocument('#v=2&range=experimental&fadeDuration=9').parameters.fadeDuration).toBe(
+      6
+    );
     expect(decodeDocument('#v=2&color=%23FFFFFF').parameters.color).toBe('#ffffff');
     expect(decodeDocument('#v=2&color=auto').parameters.color).toBe('auto');
   });
@@ -270,7 +231,7 @@ describe('current document persistence', () => {
       expect(() => fieldChanges(doc, { ...range, camera: { yawn: 1 } })).toThrow(/yawn/);
     }
     expect(doc).toEqual(defaultDocument());
-    expect(() => validateDocument({ version: 2, parameters: null })).toThrow(/parameter/);
+    expect(() => validateDocument({ parameters: null })).toThrow(/parameter/);
   });
   it('interprets display units after selecting the range, regardless of key order', () => {
     const link = '#v=2&view=2d&numPoints=180&planeAngle=45&innerRatio=30&ringSpacing=8&orbit=0';
@@ -293,8 +254,9 @@ describe('current document persistence', () => {
   );
   it('prefers valid links, then storage, then system-aware defaults', () => {
     const saved = defaultDocument('light');
+    const doc = { version: 2, ...saved };
     saved.parameters.numPoints = 12;
-    const store = storage({ [DOC_KEY]: JSON.stringify(saved) });
+    const store = storage({ [DOC_KEY]: JSON.stringify(doc) });
     expect(loadDocument('', 'dark', store)).toEqual({ document: saved, source: 'storage' });
     expect(loadDocument('#v=2&numPoints=24', 'dark', store).document.parameters.numPoints).toBe(24);
     expect(loadDocument('#v=1', 'dark', store)).toMatchObject({
@@ -302,14 +264,14 @@ describe('current document persistence', () => {
       source: 'defaults',
       error: expect.any(String),
     });
-    expect(store.data.get(DOC_KEY)).toBe(JSON.stringify(saved));
+    expect(store.data.get(DOC_KEY)).toBe(JSON.stringify(doc));
   });
   it.each([
     ['numPoints=40&size=bad', 'Invalid link parameter "size": expected a finite number.'],
     ['numPoints=40&numpoints=12', 'Unknown link parameter "numpoints".'],
     ['numPoints=40&numPoints=12', 'Duplicate link parameter "numPoints".'],
   ])('rejects %s atomically without replacing saved data', (fragment, error) => {
-    const saved = defaultDocument();
+    const saved = { version: 2, ...defaultDocument() };
     saved.parameters.numPoints = 12;
     const store = storage({ [DOC_KEY]: JSON.stringify(saved) });
     expect(loadDocument('#v=2&' + fragment, 'light', store)).toEqual({
@@ -323,10 +285,10 @@ describe('current document persistence', () => {
     const store = storage();
     const doc = defaultDocument();
     expect(storeDocument(doc, store)).toEqual({ ok: true, recoveryKey: null });
-    expect(JSON.parse(store.data.get(DOC_KEY))).toEqual(doc);
+    expect(JSON.parse(store.data.get(DOC_KEY))).toEqual({ version: 2, ...doc });
     const prefs = readPreferences(store);
     prefs.capture.resolution = 'feed';
-    expect(storePreferences(prefs, store)).toBe(true);
+    expect(storePreferences(prefs, store)).toEqual({ ok: true, recoveryKey: null });
     expect(JSON.parse(store.data.get(PREFS_KEY))).toEqual(prefs);
     expect(readPreferences(store)).toEqual(prefs);
   });
@@ -341,7 +303,10 @@ describe('current document persistence', () => {
       const saved = storeDocument(defaultDocument('light'), store);
       expect(saved).toEqual({ ok: true, recoveryKey: DOC_KEY + ':recovery:1' });
       expect(store.data.get(saved.recoveryKey)).toBe(value);
-      expect(JSON.parse(store.data.get(DOC_KEY))).toEqual(defaultDocument('light'));
+      expect(JSON.parse(store.data.get(DOC_KEY))).toEqual({
+        version: 2,
+        ...defaultDocument('light'),
+      });
     }
   );
   it('never overwrites unreadable bytes when backup fails, or replaces an older recovery', () => {
@@ -360,6 +325,68 @@ describe('current document persistence', () => {
     expect(store.data.get(DOC_KEY + ':recovery:1')).toBe('earlier');
     expect(store.data.get(result.recoveryKey)).toBe(original);
   });
+  it.each([
+    'broken',
+    '{"capture":{"fps":29,"extra":"keep"},"unrecognized":1}',
+    '{"groups":{"motion":1,"style":true}}',
+    '{"capture":{"resolution":["screen"],"duration":{"toString":1}}}',
+  ])('retains exact bytes from preferences before saving over %s', (raw) => {
+    const earlier = PREFS_KEY + ':recovery:1';
+    const store = storage({ [PREFS_KEY]: raw, [earlier]: 'earlier' });
+    const preferences = readPreferences(store);
+    expect(store.data.get(PREFS_KEY)).toBe(raw);
+    preferences.capture.resolution = 'portrait';
+    const blocked = {
+      ...store,
+      setItem() {
+        throw new Error('quota');
+      },
+    };
+    expect(storePreferences(preferences, blocked)).toEqual({ ok: false, error: 'quota' });
+    expect(store.data.get(PREFS_KEY)).toBe(raw);
+    const recoveryKey = PREFS_KEY + ':recovery:2';
+    expect(storePreferences(preferences, store)).toEqual({ ok: true, recoveryKey });
+    expect(store.data.get(recoveryKey)).toBe(raw);
+    expect(store.data.get(earlier)).toBe('earlier');
+    expect(readPreferences(store)).toEqual(preferences);
+  });
+
+  it('preserves a parseable composition whose original fields would be clamped', () => {
+    const raw = '{ "version": 2, "parameters": { "fadeDuration": 5 } }';
+    const store = storage({ [DOC_KEY]: raw });
+    const loaded = loadDocument('', 'dark', store);
+    expect(loaded.document.parameters.fadeDuration).toBe(1.2);
+    const recoveryKey = DOC_KEY + ':recovery:1';
+    expect(storeDocument(loaded.document, store)).toEqual({ ok: true, recoveryKey });
+    expect(store.data.get(recoveryKey)).toBe(raw);
+  });
+
+  it('round-trips an Experimental free camera and the new rendering controls', () => {
+    const doc = validateDocument({
+      rangeMode: 'experimental',
+      camera: {
+        mode: 'free',
+        x: -0.5,
+        y: 1.2,
+        z: 2,
+        freeYaw: 1.2,
+        freePitch: 2.4,
+        roll: -0.4,
+        freeZoom: 0.1,
+      },
+      parameters: { fadeDuration: 2.43, continuousChords: true, shape: 'wireframe' },
+    });
+    const decoded = decodeDocument(encodeDocument(doc));
+    expect(decoded.parameters).toEqual(doc.parameters);
+    expect(decoded.camera).toMatchObject({ mode: 'free', x: -0.5, y: 1.2, z: 2, freeZoom: 0.1 });
+    for (const key of ['freeYaw', 'freePitch', 'roll']) {
+      expect(decoded.camera[key]).toBeCloseTo(doc.camera[key], 12);
+    }
+    const store = storage();
+    expect(storeDocument(doc, store)).toMatchObject({ ok: true });
+    expect(loadDocument('', 'dark', store)).toEqual({ document: doc, source: 'storage' });
+  });
+
   it('handles blocked storage and validates preferences independently', () => {
     const blocked = {
       getItem() {

@@ -57,7 +57,12 @@ export function handleKeydown(app, event) {
   )
     return;
   if (event.target.closest('input,select,textarea,[contenteditable]')) return;
-  if (event.key === ' ' && !event.repeat && !event.target.closest('button,a,summary')) {
+  if (
+    event.key === ' ' &&
+    !event.repeat &&
+    event.target !== e.panelBody &&
+    !event.target.closest('button,a,summary')
+  ) {
     event.preventDefault();
     app.running ? app.stop() : app.start();
     return;

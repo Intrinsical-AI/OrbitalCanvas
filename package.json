@@ -1,7 +1,7 @@
 {
   "name": "orbital-canvas",
   "version": "2.0.0",
-  "description": "Generative particle animation on a 3D orbital scene, rendered to canvas with switchable 3D and top-down 2D projections.",
+  "description": "Edit generative orbital compositions in 2D and 3D and render frame-accurate video, transparent PNG layers and lossless masters.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -12,6 +12,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "render": "node scripts/render.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "npm run build && npm run smoke:dist --",
@@ -19,6 +20,7 @@
     "visuals": "npm run build && npm run visuals:dist --",
     "visuals:dist": "playwright test --project=chromium --grep @visuals",
     "lint": "eslint .",
+    "typecheck": "tsc --project tsconfig.json",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -36,7 +38,8 @@
     "globals": "^16.5.0",
     "patch-package": "8.0.1",
     "prettier": "^3.6.2",
+    "typescript": "6.0.3",
     "vite": "^7.1.12",
-    "vitest": "^3.2.4"
+    "vitest": "4.1.12"
   }
 }

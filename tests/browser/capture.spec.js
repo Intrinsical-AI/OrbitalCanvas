@@ -43,7 +43,7 @@ async function openVideo(page, { fps = 30, format = 'auto' } = {}) {
   await expect(exportButton(page)).toBeEnabled();
   const summary = await page.locator('#captureSummary').textContent();
   const [, width, height] = summary.match(/^(\d+) × (\d+)/);
-  return { width: Number(width), height: Number(height), fps, duration: 1, format };
+  return { width: Number(width), height: Number(height), fps, frameCount: fps, format };
 }
 
 function trackDownload(page) {
@@ -92,19 +92,19 @@ async function receipt(download, spec, testInfo, label) {
     { encoding: 'utf8', timeout: 120000 }
   );
   const result = JSON.parse(stdout);
-  if (stderr.trim()) console.warn('ffprobe diagnostics:', stderr.trim());
+  expect(stderr.trim(), 'ffprobe decoding errors').toBe('');
   await testInfo.attach(label + '-ffprobe', {
     body: JSON.stringify(result, null, 2),
     contentType: 'application/json',
   });
   const stream = result.streams[0];
   expect([stream.width, stream.height]).toEqual([spec.width, spec.height]);
-  expect(Number(stream.nb_read_frames)).toBe(spec.duration * spec.fps);
+  expect(Number(stream.nb_read_frames)).toBe(spec.frameCount);
   const [num, den] = stream.avg_frame_rate.split('/').map(Number);
   expect(num / den).toBeCloseTo(spec.fps, 2);
   const duration = Number(result.format.duration ?? stream.duration);
   expect(Number.isFinite(duration)).toBe(true);
-  expect(Math.abs(duration - spec.duration)).toBeLessThanOrEqual(1 / spec.fps + 0.005);
+  expect(Math.abs(duration - spec.frameCount / spec.fps)).toBeLessThanOrEqual(1 / spec.fps + 0.005);
   if (spec.format === 'share') {
     expect(extension).toBe('mp4');
     expect(stream.codec_name).toBe('h264');
@@ -112,6 +112,45 @@ async function receipt(download, spec, testInfo, label) {
     expect(['yuv420p', 'yuvj420p']).toContain(stream.pix_fmt);
   } else
     expect(extension === 'mp4' ? ['h264', 'av1'] : ['vp9', 'vp8']).toContain(stream.codec_name);
+  if (extension === 'mp4') {
+    await probeFile(
+      'ffmpeg',
+      [
+        '-v',
+        'error',
+        '-xerror',
+        '-err_detect',
+        'explode',
+        '-i',
+        file,
+        '-map',
+        '0:v:0',
+        '-f',
+        'null',
+        '-',
+      ],
+      { timeout: 30000 }
+    );
+    if (stream.codec_name === 'h264')
+      await probeFile(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-xerror',
+          '-i',
+          file,
+          '-c:v',
+          'copy',
+          '-bsf:v',
+          'trace_headers',
+          '-f',
+          'null',
+          '-',
+        ],
+        { timeout: 30000 }
+      );
+  }
 
   console.log(
     `${label}: ${stream.codec_name} ${stream.width}×${stream.height} ${stream.nb_read_frames} frames at ${num / den} FPS (${duration} s)`
@@ -135,6 +174,10 @@ test('PNG keeps the exact frame after motion edits and Capture releases its prev
     const interval = document.getElementById('circleIntervalControl');
     interval.value = '1.7';
     interval.dispatchEvent(new Event('input', { bubbles: true }));
+    interval.dispatchEvent(new Event('change', { bubbles: true }));
+    const fade = document.getElementById('fadeDurationControl');
+    fade.value = '0.35';
+    fade.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('captureButton').click();
     return { width: canvas.width, height: canvas.height, png };
   });
@@ -142,6 +185,7 @@ test('PNG keeps the exact frame after motion edits and Capture releases its prev
   expect((await storedDocument(page)).parameters).toMatchObject({
     speed: 1.5,
     circleInterval: 1.7,
+    fadeDuration: 0.35,
   });
   await expect(page.locator('#captureSummary')).toHaveText(
     `${original.width} × ${original.height} · native PNG`
@@ -149,7 +193,9 @@ test('PNG keeps the exact frame after motion edits and Capture releases its prev
   const pending = page.waitForEvent('download');
   await exportButton(page).click();
   const download = await pending;
-  await expect(page.locator('#exportStatus')).toHaveText('PNG saved');
+  await expect(page.locator('#exportStatus')).toHaveText(
+    /^Download started: orbital-canvas-.*\.png$/
+  );
   const file = testInfo.outputPath('exact-frame.png');
   await download.saveAs(file);
   const actual = 'data:image/png;base64,' + (await readFile(file)).toString('base64');
@@ -298,6 +344,20 @@ test('real Sharing export is H.264 MP4 when a native encoder is available', asyn
   const downloaded = trackDownload(page);
   await exportButton(page).click();
   await receipt(await waitResult(page, downloaded), spec, testInfo, 'sharing');
+});
+
+test('real editor export honours 31 frames at 60 FPS', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'The 60 FPS receipt runs on Chromium.');
+  const spec = await openVideo(page, { fps: 60 });
+  await chooseCapture(page, { durationUnit: 'frames', durationInput: 31 });
+  const downloaded = trackDownload(page);
+  await exportButton(page).click();
+  await receipt(
+    await waitResult(page, downloaded, true),
+    { ...spec, frameCount: 31 },
+    testInfo,
+    'exact-31'
+  );
 });
 
 for (const format of ['share', 'auto']) {

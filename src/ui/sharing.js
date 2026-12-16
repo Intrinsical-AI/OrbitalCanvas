@@ -24,12 +24,12 @@ export class Sharing {
   }
   async share() {
     const app = this.app;
-    if (app.capture.exporting) return;
+    if (app.capture.exporting || app.navigating) return;
     app.finishEdit();
     const url = new URL(location.href);
-    url.hash = encodeDocument(app.artwork.snapshot());
+    url.hash = encodeDocument(app.document);
     this.clear();
-    window.history.replaceState(null, '', url);
+    app.replaceHash(url);
     const session = app.capture.session;
     const requester = app.doc.activeElement;
     const request = (this.request = Symbol());

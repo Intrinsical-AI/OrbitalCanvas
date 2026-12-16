@@ -5,3 +5,6 @@ package-lock.json
 .claude/
 .codex/
 .agents/
+/freewill*/
+/output/
+/outputs/

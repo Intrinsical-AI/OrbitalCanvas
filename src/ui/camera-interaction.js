@@ -1,4 +1,4 @@
-import { orbitPatch, zoomPatch } from '../view/camera.js';
+import { flyPatch, orbitPatch, zoomPatch } from '../view/camera.js';
 
 const MOVES = {
   ArrowLeft: [-24, 0],
@@ -7,6 +7,14 @@ const MOVES = {
   ArrowDown: [0, 24],
 };
 const ZOOM_KEYS = ['+', '=', '-', '_'];
+const FLIGHT_KEYS = {
+  a: [-0.08, 0, 0],
+  d: [0.08, 0, 0],
+  q: [0, -0.08, 0],
+  e: [0, 0.08, 0],
+  w: [0, 0, 0.08],
+  s: [0, 0, -0.08],
+};
 const WHEEL_ZOOM_RATE = Math.log(1.08) / 100;
 
 /** One authored edit per pointer, keyboard or wheel gesture. */
@@ -68,11 +76,23 @@ export class CameraInteraction {
   }
   pointermove(event) {
     if (!this.pointers.has(event.pointerId)) return;
+    const previous = this.pointers.get(event.pointerId);
     this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     const pose = this.app.document.camera;
     if (this.pointers.size === 2) {
       const distance = this.distance();
-      if (this.spread > 0 && distance > 0) this.change(zoomPatch(pose, this.spread / distance));
+      const patch = this.spread > 0 && distance > 0 ? zoomPatch(pose, this.spread / distance) : {};
+      if (pose.mode === 'free')
+        Object.assign(
+          patch,
+          flyPatch(
+            pose,
+            (previous.x - event.clientX) * 0.003,
+            (event.clientY - previous.y) * 0.003,
+            0
+          )
+        );
+      this.change(patch);
       this.spread = distance;
     } else {
       this.change(orbitPatch(pose, event.clientX - this.anchor.x, event.clientY - this.anchor.y));
@@ -80,7 +100,15 @@ export class CameraInteraction {
     }
   }
   pointerup(event) {
-    if (!this.pointers.delete(event.pointerId)) return;
+    const previous = this.pointers.get(event.pointerId);
+    if (!previous) return;
+    if (
+      Number.isFinite(event.clientX) &&
+      Number.isFinite(event.clientY) &&
+      (event.clientX !== previous.x || event.clientY !== previous.y)
+    )
+      this.pointermove(event);
+    this.pointers.delete(event.pointerId);
     if (this.canvas.hasPointerCapture(event.pointerId))
       this.canvas.releasePointerCapture(event.pointerId);
     this.spread = 0;
@@ -88,25 +116,39 @@ export class CameraInteraction {
     if (!this.pointers.size) this.finish();
   }
   keydown(event) {
+    const pose = this.app.document.camera;
+    const flight =
+      pose.mode === 'free' && this.app.preferences?.shortcuts !== false
+        ? FLIGHT_KEYS[event.key.toLowerCase()]
+        : null;
     if (
       event.target !== this.canvas ||
       this.app.document.view !== '3d' ||
-      (!MOVES[event.key] && !ZOOM_KEYS.includes(event.key))
+      (!MOVES[event.key] && !ZOOM_KEYS.includes(event.key) && !flight)
     )
       return false;
     event.preventDefault();
     this.begin('keyboard');
     this.keys.add(event.code);
-    const pose = this.app.document.camera;
     this.change(
-      MOVES[event.key]
-        ? orbitPatch(pose, ...MOVES[event.key])
-        : zoomPatch(pose, ['+', '='].includes(event.key) ? 1 / 1.12 : 1.12)
+      flight
+        ? flyPatch(pose, ...flight)
+        : MOVES[event.key]
+          ? orbitPatch(pose, ...MOVES[event.key])
+          : zoomPatch(pose, ['+', '='].includes(event.key) ? 1 / 1.12 : 1.12)
     );
     return true;
   }
   wheel(event) {
-    if (this.app.document.view !== '3d') return;
+    if (
+      this.app.document.view !== '3d' ||
+      !event.cancelable ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey
+    )
+      return;
     const mode = event.deltaMode;
     const unit = mode === 1 ? 16 : mode === 2 ? this.canvas.clientHeight : 1;
     const pixels = event.deltaY * unit;
