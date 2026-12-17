@@ -96,7 +96,7 @@ export class App {
     this.capture = new CaptureController(this.el, this.on.bind(this), this.preferences, {
       status: (message, options) => this.status(message, options),
       savePreferences: () => this.persistPreferences(),
-      beforeVideoExport: () => this.sharing.clear(),
+      clearShare: () => this.sharing.clear(),
       afterVideoExport: (feedback) => this.followHash(feedback),
       close: (wasRunning) => {
         this.sharing.clear();

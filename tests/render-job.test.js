@@ -1,5 +1,13 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  readFileSync,
+  openSync,
+  closeSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -13,44 +21,72 @@ it('validates preflight without a browser or output, preserving the captured mod
   try {
     const input = join(dir, 'capture.json');
     const output = join(dir, 'render.webm');
-    const args = ['scripts/render.js', input, '--check', '--target', 'video', '--out', output];
+    const args = ['scripts/render.js', 'call', 'check', '--input', input];
+    const request = { target: 'video', out: output, job };
     const document = defaultDocument('light');
     document.parameters.planeAngle = Math.PI / 12;
     document.parameters.innerRatio = 0.3;
-    writeFileSync(input, JSON.stringify({ ...job, document, preRollFrames: 31 }));
-    const result = JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' }));
-    expect(result).toMatchObject({
-      valid: true,
-      job: { ...job, document, layers: ['composite'], preRollFrames: 31 },
-      video: { format: 'auto', container: 'webm' },
-    });
-    writeFileSync(input, JSON.stringify({ ...job, preRollFrame: 31 }));
-    const rejected = spawnSync(process.execPath, args, { encoding: 'utf8' });
-    expect(rejected.status).toBe(1);
-    expect(JSON.parse(rejected.stdout)).toMatchObject({
-      valid: false,
-      errors: [{ path: '/preRollFrame' }],
-    });
-    writeFileSync(input, JSON.stringify(job));
-    const module = join(dir, 'direction.mjs');
-    const withDirection = [...args, '--module', module];
-    const missing = spawnSync(process.execPath, withDirection, { encoding: 'utf8' });
-    expect(missing.status).toBe(1);
-    expect(JSON.parse(missing.stdout)).toMatchObject({
-      valid: false,
-      errors: [{ path: '/module' }],
-    });
-    writeFileSync(module, 'throw new Error("Preflight should not import this module.");');
-    expect(
-      JSON.parse(execFileSync(process.execPath, withDirection, { encoding: 'utf8' }))
-    ).toMatchObject({ valid: true });
-    const usage = spawnSync(
-      process.execPath,
-      ['scripts/render.js', input, '--check', '--target', 'typo'],
-      { encoding: 'utf8' }
+    writeFileSync(
+      input,
+      JSON.stringify({ ...request, job: { ...job, document, preRollFrames: 31 } })
     );
-    expect(usage.status).toBe(1);
-    expect(JSON.parse(usage.stdout)).toMatchObject({ valid: false, errors: [{ path: '/' }] });
+    function invoke(raw) {
+      const stdout = join(dir, 'reply.json');
+      const fd = openSync(stdout, 'w');
+      if (raw !== undefined) writeFileSync(input, raw);
+      const source = raw === undefined ? 'ignore' : openSync(input, 'r');
+      try {
+        const run = spawnSync(
+          process.execPath,
+          raw === undefined ? args : [...args.slice(0, -1), '-'],
+          { stdio: [source, fd, 'ignore'] }
+        );
+        if (run.error) throw run.error;
+        return { status: run.status, reply: JSON.parse(readFileSync(stdout, 'utf8')) };
+      } finally {
+        if (typeof source === 'number') closeSync(source);
+        closeSync(fd);
+        rmSync(stdout);
+      }
+    }
+    const { reply } = invoke();
+    expect(reply).toMatchObject({
+      outcome: 'success',
+      result: {
+        job: { ...job, document, layers: ['composite'], preRollFrames: 31 },
+        video: { format: 'auto', container: 'webm' },
+      },
+    });
+    const module = join(dir, 'direction.mjs');
+    for (const [data, path] of [
+      [{ ...request, job: { ...job, preRollFrame: 31 } }, '/job/preRollFrame'],
+      [{ ...request, job: null }, '/job'],
+      [{ ...request, job: { ...job, fps: 12 } }, '/job/fps'],
+      [{ ...request, job: { ...job, events: [{ 'a/b~c': true }] } }, '/job/events/0/a~1b~0c'],
+      [{ ...request, out: 'job.mkv' }, '/out'],
+      [{ ...request, x: true }, '/x'],
+      [{ ...request, module }, '/module'],
+      [{ ...request, target: 'typo' }, '/target'],
+      [[], '/'],
+    ]) {
+      writeFileSync(input, JSON.stringify(data));
+      const rejected = invoke();
+      expect(rejected.status).toBe(2);
+      expect(rejected.reply).toMatchObject({ outcome: 'error', error: { path } });
+    }
+    writeFileSync(module, 'throw new Error("Preflight should not import this module.");');
+    expect(invoke(JSON.stringify({ ...request, module })).reply.outcome).toBe('success');
+    for (const raw of [
+      '{"target":"master","target":"video"}',
+      '{"target":1e999}',
+      '{"\\ud800":1,"\\ud800":2}',
+      '{"out":"\\udfff"}',
+    ]) {
+      const bad = invoke(raw);
+      expect(bad.status).toBe(2);
+      expect(bad.reply.error.message).toMatch(/Duplicate|finite|Unicode/);
+      expect(bad.reply.error.message.isWellFormed()).toBe(true);
+    }
     expect(readdirSync(dir).sort()).toEqual(['capture.json', 'direction.mjs']);
   } finally {
     rmSync(dir, { recursive: true, force: true });

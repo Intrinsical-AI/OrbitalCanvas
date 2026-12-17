@@ -220,6 +220,25 @@ test('compact landscape keeps scroll, keyboard access and history on rotation', 
   await expect(page.locator('#panelToggle')).toHaveAttribute('aria-expanded', 'true');
 });
 
+test('Capture keeps video export in view on desktop and portrait phones', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#captureButton').click();
+  await expect(page.locator('#copyRenderJob')).toBeHidden();
+  await page.locator('#captureType').selectOption('video');
+  await page.locator('#resolutionInput').selectOption('portrait');
+  for (const [width, height] of [
+    [1100, 700],
+    [390, 844],
+    [320, 568],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const dialog = page.locator('#captureDialog');
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    if (width > 320) await expect(page.locator('#exportButton')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('#capturePreview')).toBeInViewport({ ratio: 1 });
+  }
+});
+
 test('compact landscape Capture puts the preview beside the settings', async ({
   page,
 }, testInfo) => {
@@ -236,6 +255,9 @@ test('compact landscape Capture puts the preview beside the settings', async ({
   await page.screenshot({ path: testInfo.outputPath('compact-capture-video.png') });
   await page.locator('#exportButton').scrollIntoViewIfNeeded();
   await expect(page.locator('#exportButton')).toBeInViewport({ ratio: 1 });
+  await expect(preview).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.locator('#copyRenderJob').scrollIntoViewIfNeeded();
   await expect(preview).toBeInViewport({ ratio: 1 });
 });
 

@@ -501,6 +501,7 @@ it('copies the exact render job and retires a fallback for an earlier capture', 
   const capture = Object.assign(Object.create(CaptureController.prototype), {
     el,
     renderJob,
+    callbacks: { clearShare: vi.fn() },
     job: null,
   });
   const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
@@ -514,7 +515,7 @@ it('copies the exact render job and retires a fallback for an earlier capture', 
   let reject;
   clipboard.writeText.mockImplementation(() => new Promise((_, no) => (reject = no)));
   const retired = capture.copyRenderJob();
-  capture.clearRenderJob();
+  capture.clearRenderJobFeedback();
   reject(new Error('Permission denied'));
   await retired;
   expect(el.renderJobFallback.hidden).toBe(true);

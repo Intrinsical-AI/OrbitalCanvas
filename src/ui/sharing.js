@@ -31,6 +31,7 @@ export class Sharing {
     this.clear();
     app.replaceHash(url);
     const session = app.capture.session;
+    if (session) app.capture.clearRenderJobFeedback();
     const requester = app.doc.activeElement;
     const request = (this.request = Symbol());
     // A pending share must not steal focus from an edit, a new dialog or an active export.

@@ -2,19 +2,19 @@ import { expect, test } from '@playwright/test';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
-const command = (input, target, out, ...args) => [
-  'scripts/render.js',
-  input,
-  '--target',
-  target,
-  '--out',
-  out,
-  ...args,
-];
+function command(input, target, out, module) {
+  const request = join(dirname(input), '..', 'request.json');
+  writeFileSync(
+    request,
+    JSON.stringify({ job: JSON.parse(readFileSync(input, 'utf8')), target, out, module })
+  );
+  return ['scripts/render.js', 'call', 'render', '--input', request];
+}
 
 const job = {
   document: {
@@ -75,7 +75,11 @@ test('CLI emits exact MP4 and WebM frame counts without overwriting outputs', as
   const mp4Path = join(directory, 'directed.mp4');
   await writeFile(input, JSON.stringify(job));
   const mp4Command = command(input, 'video', mp4Path);
-  await execute(process.execPath, mp4Command);
+  const reply = await execute(process.execPath, mp4Command);
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    outcome: 'success',
+    result: { output: mp4Path, target: 'video' },
+  });
   await probe(mp4Path, 31, ['h264']);
   const firstOutput = await readFile(mp4Path);
   await expect(execute(process.execPath, mp4Command)).rejects.toThrow(/output already exists/);
@@ -123,7 +127,7 @@ test('CLI directions drive independent PNG layers and a lossless alpha master', 
     export default ({ index }) => ({ points: points(index), edgeStride: 1 });`
   );
   const layersPath = join(directory, 'layers');
-  const layerCommand = command(input, 'layers', layersPath, '--module', module);
+  const layerCommand = command(input, 'layers', layersPath, module);
   await execute(process.execPath, layerCommand);
   expect((await readdir(layersPath)).sort()).toEqual(['edges', 'particles']);
   for (const layer of ['edges', 'particles']) {
@@ -135,7 +139,7 @@ test('CLI directions drive independent PNG layers and a lossless alpha master', 
 
   await writeFile(input, JSON.stringify({ ...job, layers: ['particles'] }));
   const masterPath = join(directory, 'master.mkv');
-  await execute(process.execPath, command(input, 'master', masterPath, '--module', module));
+  await execute(process.execPath, command(input, 'master', masterPath, module));
   await probe(masterPath, 31, ['ffv1'], { alpha: true });
 
   const fromMaster = await pixels('-i', masterPath);
@@ -179,7 +183,7 @@ test('transparent composite and particle passes fade through long pre-roll at 12
   });`
   );
   const output = join(directory, 'passes');
-  await execute(process.execPath, command(input, 'layers', output, '--module', module));
+  await execute(process.execPath, command(input, 'layers', output, module));
   for (const layer of ['particles', 'composite']) {
     const data = await pixels('-i', join(output, layer, '000000.png'));
     const alpha = (x) => data[(48 * 96 + x) * 4 + 3];
@@ -202,7 +206,7 @@ test('CLI cancellation clears staging after writing at least one layer frame', a
     'export default async ({ index }) => { if (index > 0) await new Promise(() => {}); };'
   );
   const output = join(directory, 'layers');
-  const child = spawn(process.execPath, command(input, 'layers', output, '--module', module), {
+  const child = spawn(process.execPath, command(input, 'layers', output, module), {
     stdio: 'ignore',
   });
   const completion = once(child, 'close');
@@ -220,7 +224,7 @@ test('CLI cancellation clears staging after writing at least one layer frame', a
       })
       .toBe(true);
     child.kill('SIGTERM');
-    await expect(completion).resolves.toEqual([143, null]);
+    await expect(completion).resolves.toEqual([1, null]);
     expect((await readdir(directory)).sort()).toEqual(['job.json', 'wait-after-first-frame.mjs']);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
@@ -251,7 +255,7 @@ test('CLI reports a full disk and discards a partial FFV1 master', async ({
     'export default ({ index }) => index > 0 ? new Promise(() => {}) : undefined;'
   );
   await expect(
-    execute(process.execPath, command(input, 'master', output, '--module', module), {
+    execute(process.execPath, command(input, 'master', output, module), {
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, LC_ALL: 'C' },
       timeout: 30000,
     })
@@ -278,7 +282,7 @@ test('CLI publication leaves an empty output directory created during rendering 
     };`
   );
   const output = join(directory, 'layers');
-  const child = execFile(process.execPath, command(input, 'layers', output, '--module', module));
+  const child = execFile(process.execPath, command(input, 'layers', output, module));
   const completion = once(child, 'close');
   try {
     await expect
