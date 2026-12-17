@@ -3,24 +3,38 @@ import { FPS_OPTIONS, validFrameCount, validateCaptureSpec } from './spec.js';
 
 export const PASS_LAYERS = ['background', 'particles', 'edges'];
 const LAYERS = ['composite', ...PASS_LAYERS];
-const JOB_FIELDS = [
-  'width',
-  'height',
-  'fps',
-  'frameCount',
-  'document',
-  'preRollFrames',
-  'population',
-  'layers',
-  'events',
-  'births',
-];
+const positive = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
+export const RENDER_JOB = {
+  type: 'object',
+  required: ['width', 'height', 'fps', 'frameCount'],
+  additionalProperties: false,
+  properties: {
+    width: positive,
+    height: positive,
+    fps: { enum: FPS_OPTIONS },
+    frameCount: { ...positive, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1000) },
+    document: { type: 'object', description: 'Capture document in model units.' },
+    preRollFrames: { type: 'integer', minimum: 0 },
+    population: { enum: ['full', 'intro'] },
+    layers: { type: 'array', items: { enum: LAYERS }, minItems: 1, uniqueItems: true },
+    events: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['at', 'patch'],
+        additionalProperties: false,
+        properties: { at: { type: 'number' }, patch: { type: 'object' } },
+      },
+    },
+    births: { type: 'array', items: { type: 'number' } },
+  },
+};
 
-function invalid(path, message) {
+export function invalid(path, message) {
   throw Object.assign(new Error(message), { path });
 }
 
-function checkFields(value, fields, path) {
+export function checkFields(value, fields, path) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     invalid(path || '/', 'Expected a JSON object.');
   for (const key of Object.keys(value)) {
@@ -46,7 +60,7 @@ function checkFields(value, fields, path) {
  * @param {{target?: 'video' | 'layers' | 'master', container?: string, format?: string}} [options]
  */
 export function prepareRenderJob(input, { target, container, format } = {}) {
-  checkFields(input, JOB_FIELDS, '');
+  checkFields(input, Object.keys(RENDER_JOB.properties), '');
   const {
     width,
     height,
@@ -123,7 +137,7 @@ export function prepareRenderJob(input, { target, container, format } = {}) {
   const ordered = [...scheduled.entries()];
   for (const [index, event] of ordered) {
     const path = '/events/' + index;
-    checkFields(event, ['at', 'patch'], path);
+    checkFields(event, Object.keys(RENDER_JOB.properties.events.items.properties), path);
     checkTime(event.at, path + '/at');
   }
   ordered.sort(([, a], [, b]) => a.at - b.at);

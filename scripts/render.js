@@ -4,7 +4,6 @@ import {
   lstat,
   mkdir,
   mkdtemp,
-  readFile,
   realpath,
   rename,
   rm,
@@ -13,49 +12,147 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
-import { prepareRenderJob } from '../src/capture/render-job.js';
+import { readFileSync } from 'node:fs';
+import { checkFields, invalid, prepareRenderJob, RENDER_JOB } from '../src/capture/render-job.js';
 
 const BUILD = fileURLToPath(new URL('../dist', import.meta.url));
 const ORIGIN = 'https://orbital.test';
-const USAGE = `npm run render -- <job.json> --target video|layers|master --out <path> [--module <direction.mjs>]
+const operations = [
+  {
+    name: 'check',
+    description: 'Validate and resolve a render job without a build or browser.',
+    access: 'read',
+    scope: 'job',
+  },
+  {
+    name: 'render',
+    description: 'Publish a video, master or numbered layers to a new path.',
+    access: 'execute',
+    scope: 'job',
+  },
+];
+const targets = ['video', 'layers', 'master'];
+const text = { type: 'string', minLength: 1 };
+const requestFields = { job: RENDER_JOB, target: { enum: targets }, out: text, module: text };
+const schema = 'https://json-schema.org/draft/2020-12/schema';
 
-npm run --silent render -- <job.json> --target video|layers|master --check [--out <path>] [--module <direction.mjs>]
-
-Rendering requires npm run build and a new output path. --check prints the effective JSON job
-without a build or browser. For video without an output path, it checks MP4.
-  video   Opaque composite in an .mp4 or .webm file
-  layers  Directory of numbered PNGs for each selected layer
-  master  One layer in a lossless .mkv file (requires FFmpeg)
-
-The optional direction module runs in Chromium for each simulated frame.`;
-
-function parseCommand(args) {
-  const { positionals, values } = parseArgs({
-    args,
-    allowPositionals: true,
-    options: {
-      help: { type: 'boolean', short: 'h' },
-      target: { type: 'string' },
-      out: { type: 'string' },
-      module: { type: 'string' },
-      check: { type: 'boolean' },
-    },
-  });
-  if (values.help) return null;
-  if (
-    positionals.length !== 1 ||
-    (!values.out && !values.check) ||
-    !['video', 'layers', 'master'].includes(values.target)
-  )
-    throw new Error(USAGE);
+function describe(operation) {
+  const render = operation.name === 'render';
   return {
-    input: resolve(positionals[0]),
-    target: values.target,
-    output: values.out ? resolve(values.out) : undefined,
-    check: Boolean(values.check),
-    module: values.module ? resolve(values.module) : undefined,
+    ...operation,
+    input_schema: {
+      $schema: schema,
+      type: 'object',
+      additionalProperties: false,
+      required: render ? ['job', 'target', 'out'] : ['job', 'target'],
+      properties: requestFields,
+    },
+    example_input: {
+      job: { width: 640, height: 360, fps: 30, frameCount: 30 },
+      target: 'video',
+      ...(render ? { out: 'demo.mp4' } : {}),
+    },
+    output_schema: {
+      $schema: schema,
+      type: 'object',
+      oneOf: [
+        {
+          required: ['outcome', 'result', 'warnings'],
+          properties: {
+            outcome: { const: 'success' },
+            warnings: { type: 'array' },
+            result: render
+              ? {
+                  type: 'object',
+                  required: ['output', 'target'],
+                  properties: { output: text, target: { enum: targets } },
+                }
+              : {
+                  type: 'object',
+                  required: ['job'],
+                  properties: { job: RENDER_JOB, video: { type: 'object' } },
+                },
+          },
+        },
+        {
+          required: ['outcome', 'error'],
+          properties: {
+            outcome: { enum: ['error', 'conflict', 'uncertain'] },
+            error: {
+              type: 'object',
+              required: ['code', 'message'],
+              properties: { code: text, message: text, path: text },
+            },
+          },
+        },
+      ],
+    },
   };
+}
+
+function readRequest(path) {
+  if (path === undefined) return {};
+  const raw = new TextDecoder('utf-8', { fatal: true }).decode(
+    readFileSync(path === '-' ? 0 : path)
+  );
+  const value = JSON.parse(raw, (key, v) => {
+    if (!key.isWellFormed() || (typeof v === 'string' && !v.isWellFormed()))
+      throw new Error('Invalid Unicode in JSON.');
+    if (typeof v === 'number' && !Number.isFinite(v)) throw new Error('Non-finite number.');
+    return v;
+  });
+  // JSON.parse keeps only the last occurrence. Compare decoded keys per object.
+  const scopes = [];
+  for (const [token, key] of raw.matchAll(/("(?:[^"\\]|\\.)*")\s*(:)?|[{}]/g)) {
+    if (token === '{') scopes.push(new Set());
+    else if (token === '}') scopes.pop();
+    else if (token.endsWith(':')) {
+      const field = JSON.parse(key);
+      if (scopes.at(-1).has(field)) throw new Error('Duplicate JSON field: ' + field);
+      scopes.at(-1).add(field);
+    }
+  }
+  return value;
+}
+
+async function execute(args, controller) {
+  const [action, name, flag, path] = args;
+  if (action === 'list' && args.length === 1) return { operations };
+  const operation = operations.find((item) => item.name === name);
+  if (!operation) throw new Error('Choose an operation from list.');
+  if (action === 'schema' && args.length === 2) return describe(operation);
+  if (action !== 'call' || !(args.length === 2 || (args.length === 4 && flag === '--input')))
+    throw new Error('Use list, schema NAME or call NAME [--input FILE|-].');
+  const data = readRequest(path);
+  checkFields(data, Object.keys(requestFields), '');
+  if (!targets.includes(data.target)) invalid('/target', 'Choose video, layers or master.');
+  for (const key of ['module', 'out']) {
+    if (
+      (key in data || (key === 'out' && name === 'render')) &&
+      (typeof data[key] !== 'string' || !data[key])
+    )
+      invalid('/' + key, 'Expected a path.');
+  }
+  const { target } = data;
+  const output = data.out ? resolve(data.out) : undefined;
+  const container = outputContainer(target, output);
+  let prepared;
+  try {
+    prepared = prepareRenderJob(data.job, { target, container });
+  } catch (error) {
+    error.path = error.path && error.path !== '/' ? '/job' + error.path : '/job';
+    throw error;
+  }
+  const { job, video } = prepared;
+  const source = await directionSource(data.module);
+  if (name === 'check') return { job, video };
+  try {
+    await run({ job, target, container, output, source }, controller);
+  } catch (error) {
+    error.operational = true;
+    throw error;
+  }
+  return { output, target };
 }
 
 async function assertAbsent(path) {
@@ -65,7 +162,7 @@ async function assertAbsent(path) {
     if (error.code === 'ENOENT') return;
     throw error;
   }
-  throw new Error(`The output already exists: ${path}`);
+  throw Object.assign(new Error('The output already exists: ' + path), { code: 'EEXIST' });
 }
 
 function localAsset(path, root) {
@@ -183,9 +280,9 @@ async function publish(staged, output, directory) {
 function outputContainer(target, output) {
   const container = output ? extname(output).slice(1).toLowerCase() : undefined;
   if (target === 'video' && container !== undefined && !['mp4', 'webm'].includes(container))
-    throw new Error('Choose an .mp4 or .webm output for the video target.');
+    invalid('/out', 'Choose an .mp4 or .webm output for the video target.');
   if (target === 'master' && container !== undefined && container !== 'mkv')
-    throw new Error('Choose an .mkv output for the master target.');
+    invalid('/out', 'Choose an .mkv output for the master target.');
   return target === 'video' ? (container ?? 'mp4') : undefined;
 }
 
@@ -193,9 +290,7 @@ async function directionSource(module) {
   if (!module) return null;
   const source = await realpath(module).catch(() => null);
   if (!source || !['.js', '.mjs'].includes(extname(source)) || !(await lstat(source)).isFile())
-    throw Object.assign(new Error('Choose an existing .js or .mjs direction module.'), {
-      path: '/module',
-    });
+    invalid('/module', 'Choose an existing .js or .mjs direction module.');
   return source;
 }
 
@@ -271,43 +366,26 @@ async function run({ job, target, container, output, source }, controller) {
 
 if (import.meta.main) {
   const controller = new AbortController();
-  const args = process.argv.slice(2);
-  const separator = args.indexOf('--');
-  const checking = (separator < 0 ? args : args.slice(0, separator)).includes('--check');
-  const cancel = (name) => {
-    if (controller.signal.aborted) return;
-    process.exitCode = name === 'SIGINT' ? 130 : 143;
-    controller.abort(new Error('Render cancelled.'));
-  };
+  const cancel = () => controller.abort(new Error('Render cancelled.'));
   process.on('SIGINT', cancel);
   process.on('SIGTERM', cancel);
   try {
-    const command = parseCommand(args);
-    if (!command) console.log(USAGE);
-    else {
-      const container = outputContainer(command.target, command.output);
-      const input = JSON.parse(
-        await readFile(command.input, { encoding: 'utf8', signal: controller.signal })
-      );
-      const { job, video } = prepareRenderJob(input, { target: command.target, container });
-      const source = await directionSource(command.module);
-      if (command.check) console.log(JSON.stringify({ valid: true, job, video }, null, 2));
-      else {
-        await run({ ...command, job, container, source }, controller);
-        console.log(command.output);
-      }
-    }
+    const result = await execute(process.argv.slice(2), controller);
+    console.log(JSON.stringify({ outcome: 'success', result, warnings: [] }));
   } catch (error) {
-    if (checking)
-      console.log(
-        JSON.stringify(
-          { valid: false, errors: [{ path: error.path ?? '/', message: error.message }] },
-          null,
-          2
-        )
-      );
-    else console.error(error.path ? `${error.path}: ${error.message}` : error.message);
-    process.exitCode ||= 1;
+    const outcome = controller.signal.aborted
+      ? 'uncertain'
+      : error.code === 'EEXIST'
+        ? 'conflict'
+        : 'error';
+    const detail = {
+      code: error.code ?? (error.operational ? 'render_failed' : 'invalid_input'),
+      message: error.message,
+      path: error.path ?? '/',
+    };
+    console.log(JSON.stringify({ outcome, error: detail }));
+    console.error(error.message);
+    process.exitCode = error.operational || controller.signal.aborted ? 1 : 2;
   } finally {
     process.off('SIGINT', cancel);
     process.off('SIGTERM', cancel);
