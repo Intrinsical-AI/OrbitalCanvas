@@ -3,6 +3,7 @@ import {
   expect,
   more,
   openEditor,
+  selectableShare,
   storedDocument,
   test,
   undo,
@@ -170,20 +171,36 @@ test('Escape restores unfinished numeric values before it closes Edit', async ({
   await expect(page.locator('#panelToggle')).toBeFocused();
 });
 
+test('Escape reverts a draft duration before closing Capture', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#captureButton').click();
+  await page.locator('#captureType').selectOption('video');
+  const duration = page.locator('#durationInput');
+  await duration.fill('1.01');
+  await expect(page.locator('#durationChoices')).toBeVisible();
+  await duration.press('Escape');
+  await expect(duration).toBeFocused();
+  await expect(duration).toHaveValue('6');
+  await expect(page.locator('#durationChoices')).toBeHidden();
+  await expect(page.locator('#exportButton')).toBeEnabled();
+  await page.locator('#durationUnit').selectOption('frames');
+  await duration.fill('31');
+  await duration.press('Tab');
+  await duration.fill('72');
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  await duration.press('Escape');
+  await expect(duration).toHaveValue('31');
+  await expect(page.locator('#captureSummary')).toContainText('31 frames');
+  await duration.press('Escape');
+  await expect(page.locator('#captureDialog')).toBeHidden();
+  await expect(page.locator('#captureButton')).toBeFocused();
+});
+
 test('fractional frame durations recover explicitly and can be copied as a render job', async ({
   page,
 }) => {
+  await selectableShare(page);
   await openEditor(page, '#v=2&numPoints=24&planeAngle=30');
-  await page.evaluate(() => {
-    Object.defineProperty(navigator, 'clipboard', {
-      value: {
-        writeText: async () => {
-          throw new Error('denied');
-        },
-      },
-      configurable: true,
-    });
-  });
   await page.locator('#captureButton').click();
   await page.locator('#captureType').selectOption('video');
   await page.locator('#resolutionInput').selectOption('square');
@@ -207,4 +224,13 @@ test('fractional frame durations recover explicitly and can be copied as a rende
     frameCount: 31,
     document: { parameters: { numPoints: 24, planeAngle: Math.PI / 6 } },
   });
+  const link = page.locator('#shareLink');
+  await page.locator('#captureDialog [data-action="share"]').click();
+  await expect(fallback).toBeHidden();
+  await expect(page.locator('#renderJobStatus')).toBeEmpty();
+  await expect(link).toBeVisible();
+  await page.locator('#copyRenderJob').click();
+  await expect(link).toBeHidden();
+  await expect(page.locator('#captureShareStatus')).toBeEmpty();
+  await expect(fallback).toBeVisible();
 });

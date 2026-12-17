@@ -12,7 +12,7 @@ import { Artwork } from '../view/artwork.js';
 import { currentDpr } from '../view/viewport.js';
 import { runVideoExport } from '../capture/run.js';
 import { download } from './download.js';
-import { readNumber, setProperty, setText } from './dom.js';
+import { cancelNumberEdit, readNumber, setProperty, setText } from './dom.js';
 
 const FORMAT_LABELS = {
   share: 'MP4 · H.264 for sharing',
@@ -93,7 +93,7 @@ export class CaptureController {
     if (e.captureDialog.open) return;
     this.session = { document, png: copyCanvas(canvas), wasRunning };
     this.pngRequest = null;
-    this.clearRenderJob();
+    this.clearRenderJobFeedback();
     try {
       const saved = this.preferences.capture;
       e.resolutionInput.value = saved.resolution;
@@ -159,7 +159,7 @@ export class CaptureController {
     const above = update(e.longerDuration, Math.ceil(frames));
     e.durationChoices.hidden = !below && !above;
   }
-  clearRenderJob() {
+  clearRenderJobFeedback() {
     const e = this.el;
     this.copyRequest = null;
     setText(e.renderJobStatus, '');
@@ -171,7 +171,8 @@ export class CaptureController {
     if (!this.renderJob || this.exporting) return;
     const json = JSON.stringify(this.renderJob, null, 2);
     const hadFocus = document.activeElement === e.copyRenderJob;
-    this.clearRenderJob();
+    this.callbacks.clearShare();
+    this.clearRenderJobFeedback();
     const request = (this.copyRequest = Symbol());
     try {
       await navigator.clipboard.writeText(json);
@@ -209,6 +210,7 @@ export class CaptureController {
     const e = this.el;
     const video = e.captureType.value === 'video';
     setProperty(e.videoSettings, 'hidden', !video);
+    setProperty(e.copyRenderJob, 'hidden', !video);
     setText(e.exportButton, video ? 'Export video' : 'Save PNG');
     this.videoFormat = this.renderJob = null;
     let validationError = '';
@@ -222,6 +224,7 @@ export class CaptureController {
       source = options.resolution;
       size = captureSize(source, size);
       const validCount = validFrameCount(frameCount);
+      if (reason === 'change' && validCount) this.committedFrames = frameCount;
       if (validCount && FPS_OPTIONS.includes(options.fps))
         this.renderJob = { ...size, fps: options.fps, frameCount, document: this.session.document };
       this.showFrameChoices(options.fps, !validCount && e.durationUnit.value === 'seconds');
@@ -240,9 +243,9 @@ export class CaptureController {
         : '';
       setText(
         e.captureSummary,
-        `${size.width} × ${size.height}${length} · recommended up to ${recommended} s at ${options.fps} FPS${duration > recommended ? ' · longer export may take time or reach the file limit' : ''}`
+        `${size.width} × ${size.height}${length}\n${options.fps} FPS · recommended up to ${recommended} s${duration > recommended ? ' · longer export may take time or reach the file limit' : ''}`
       );
-      setText(e.capturePreviewNote, 'Reproducible restart · complete ring set · frame zero');
+      setText(e.capturePreviewNote, 'Frame 0 · Full ring set');
       // A resize while typing must not commit an intermediate duration.
       const saved = { ...settings, duration };
       if (
@@ -292,8 +295,8 @@ export class CaptureController {
     }
     this.refresh();
     if (!this.videoFormat) return;
-    this.callbacks.beforeVideoExport();
-    this.clearRenderJob();
+    this.callbacks.clearShare();
+    this.clearRenderJobFeedback();
     const job = new AbortController();
     this.job = job;
     e.captureProgress.hidden = false;
@@ -367,7 +370,7 @@ export class CaptureController {
   release() {
     this.session = null;
     this.videoFormat = this.renderJob = null;
-    this.clearRenderJob();
+    this.clearRenderJobFeedback();
     this.releasePreview();
   }
   finishSession() {
@@ -399,10 +402,18 @@ export class CaptureController {
       if (this.exporting || !this.session) return;
       if (event.target === e.captureType) this.pngRequest = null;
       setText(e.exportStatus, '');
-      this.clearRenderJob();
+      this.clearRenderJobFeedback();
       this.refresh(event.type);
     };
     on(e.durationInput, 'input', changed);
+    on(e.durationInput, 'keydown', (event) => {
+      if (event.isComposing || event.defaultPrevented || event.key !== 'Escape') return;
+      const value =
+        e.durationUnit.value === 'frames'
+          ? this.committedFrames
+          : this.committedFrames / Number(e.fpsInput.value);
+      if (cancelNumberEdit(event, e.durationInput, String(value))) this.refresh('input');
+    });
     on(e.durationUnit, 'change', (event) => {
       this.switchDurationUnit();
       changed(event);

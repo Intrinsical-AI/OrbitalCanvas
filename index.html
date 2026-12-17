@@ -333,24 +333,27 @@
           <div id="videoSettings" hidden>
             <label class="field">Format<select id="videoFormatInput"></select></label>
             <label class="field">Resolution<select id="resolutionInput"></select></label>
-            <label class="field"
-              >Duration unit<select id="durationUnit">
-                <option value="seconds">Seconds</option>
-                <option value="frames">Frames</option>
-              </select></label
-            >
-            <label class="field"
-              ><span id="durationLabel">Duration (s)</span
-              ><input
-                id="durationInput"
-                type="number"
-                inputmode="decimal"
-                min="0"
-                step="any"
-                required
-                aria-describedby="captureSummary"
-                aria-errormessage="captureError"
-            /></label>
+            <div class="capture-timing">
+              <label class="field"
+                >Duration unit<select id="durationUnit">
+                  <option value="seconds">Seconds</option>
+                  <option value="frames">Frames</option>
+                </select></label
+              >
+              <label class="field"
+                ><span id="durationLabel">Duration (s)</span
+                ><input
+                  id="durationInput"
+                  type="number"
+                  inputmode="decimal"
+                  min="0"
+                  step="any"
+                  required
+                  aria-describedby="captureSummary"
+                  aria-errormessage="captureError"
+              /></label>
+              <label class="field">FPS<select id="fpsInput"></select></label>
+            </div>
             <div
               id="durationChoices"
               class="duration-choices"
@@ -361,12 +364,6 @@
               <button type="button" id="shorterDuration"></button>
               <button type="button" id="longerDuration"></button>
             </div>
-            <label class="field">FPS<select id="fpsInput"></select></label>
-            <button type="button" id="copyRenderJob">Copy render job</button>
-            <p id="renderJobStatus" role="status"></p>
-            <label id="renderJobFallback" class="field" hidden
-              >Render job JSON<textarea id="renderJobText" readonly rows="6"></textarea>
-            </label>
           </div>
           <p id="captureSummary" class="note"></p>
           <p id="captureError" role="alert"></p>
@@ -382,7 +379,14 @@
           <button type="button" id="exportButton" class="button--primary">Save PNG</button>
           <button type="button" id="cancelExportButton" hidden>Cancel export</button>
           <p id="captureShareStatus" role="status"></p>
-          <button type="button" data-action="share">Share configuration</button>
+          <p id="renderJobStatus" role="status"></p>
+          <div class="capture-actions">
+            <button type="button" id="copyRenderJob" hidden>Copy render job</button>
+            <button type="button" data-action="share">Share configuration</button>
+          </div>
+          <label id="renderJobFallback" class="field" hidden
+            >Render job JSON<textarea id="renderJobText" readonly rows="6"></textarea>
+          </label>
         </div>
       </div>
     </dialog>

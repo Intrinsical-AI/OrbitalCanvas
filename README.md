@@ -15,7 +15,7 @@ Inspired by [Geometría Aurea](https://instagram.com/geometria_aurea/).
 
 ## Run locally
 
-Use Node.js 24 and npm:
+Use Node.js 24 and npm. With nvm, run `nvm use` to select the version in `.nvmrc`.
 
 ```bash
 npm ci
@@ -202,7 +202,8 @@ displayed seconds. For a cut of 1,829 frames at 60 FPS the last visible index is
 When a duration cannot be expressed as whole frames, Capture keeps the seconds value and
 offers the nearest positive whole-frame choices and their exact durations. The default is
 6 seconds at 30 FPS. The dialog validates duration as you type and saves valid changes
-when you commit the field. It recommends a pixel-frame workload of
+when you commit the field. Press Escape while editing to restore the last confirmed
+frame count. Press Escape again to close Capture. The dialog recommends a pixel-frame workload of
 `1920 × 1080 × 60 × 30` (at most 120 recommended seconds): full HD recommends 60 seconds
 at 30 FPS, 30 seconds at 60 FPS, or 15 seconds at 120 FPS. Longer exports remain available
 and cancellable. They may reach the actual encoded-payload limit of **60 MiB**, with a
@@ -242,26 +243,32 @@ error. Cleanup failures are logged separately. It covers the app's `BufferTarget
 ## Render a directed sequence
 
 The local CLI runs the production build in headless Chromium and uses the same fixed-step
-frame renderer as Capture. Install the pinned browser with `npx playwright install chromium`
-and run `npm run build` before rendering. The `master` target also requires FFmpeg on PATH.
+frame renderer as Capture. Install the pinned browser with `npx playwright install chromium`.
+Run `npm run build` before the first render and after changing the engine or switching
+revisions. The CLI reuses `dist/` for each render. The `master` target also requires FFmpeg on PATH.
 
 ```bash
-npm run render -- --help
-npm run --silent render -- piece.json --target video --check
-npm run render -- piece.json --target video --out piece.mp4
-npm run render -- piece.json --target layers --out passes --module direction.mjs
-npm run render -- piece.json --target master --out piece.mkv
+npm run --silent render -- list
+npm run --silent render -- schema render
+jq '{target:"video",out:"piece.mp4",job:.}' piece.json > request.json
+npm run --silent render -- call check --input request.json
+npm run --silent render -- call render --input request.json
+jq '{target:"layers",out:"passes",module:"direction.mjs",job:.}' piece.json | node scripts/render.js call render --input -
+jq '{target:"master",out:"piece.mkv",job:.}' piece.json | node scripts/render.js call render --input -
 ```
 
-In Capture's video settings, **Copy render job** exports the frozen composition, resolved
-dimensions, FPS and exact frame count as JSON. The CLI accepts that JSON directly. The document
-uses model units; the video container is chosen by the output extension. If clipboard access
-fails, copy the JSON from the displayed field.
+**Copy render job** exports the composition, dimensions, FPS and frame count.
+Use it as `job` in the request, preserving the model units. If clipboard access
+fails, copy the JSON from the displayed field. The examples use jq to wrap that JSON.
 
-`--check` validates the job without a build, browser, encoder or output file. It prints the
-effective document and job settings, or errors with their JSON paths and a nonzero exit code.
-With `--module`, it checks that the direction module exists and leaves its execution to the render.
-A video check uses MP4 when `--out` is omitted. Pass a `.webm` output name to check WebM instead.
+`check` validates the job without reading `dist/`, starting a browser or encoder,
+importing a direction module or creating an output. It checks that `module` exists.
+Video defaults to MP4 when `out` is absent. A `.webm` path selects WebM.
+Each invocation prints one JSON response. Read `result.job` after a check,
+`result.output` after a render or `error.path` for the invalid field in the request
+(for example, `/job/fps`).
+Exit 0 means success, 2 invalid input and 1 a failed, interrupted or conflicting render.
+Check the destination before retrying an interrupted render.
 
 - **Video** exports the opaque `composite` only. It uses the Capture codec probes,
   even-dimension limit and memory guards. MP4 requests H.264 through 60 FPS and allows
@@ -365,6 +372,7 @@ deadline. Outgoing rings fade from their actual opacity, including rings still a
 
 ```bash
 npm run lint
+npm run typecheck
 npm run format:check
 npm test
 npm run build
