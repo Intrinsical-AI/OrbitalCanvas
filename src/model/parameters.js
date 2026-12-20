@@ -109,9 +109,11 @@ export const PRESETS = [
 export const presetValues = (preset) => ({ ...DEFAULTS, ...preset.values });
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-export function requireChoice(value, allowed, field) {
+export function requireChoice(value, allowed, field, fields = [field]) {
   if (!allowed.includes(value))
-    throw new Error(`Invalid ${field}: expected ${allowed.join(' or ')}.`);
+    throw Object.assign(new Error(`Invalid ${field}: expected ${allowed.join(' or ')}.`), {
+      fields,
+    });
   return value;
 }
 
@@ -144,7 +146,10 @@ export function fromDisplay(key, value, mode) {
       : typeof value === 'string' && value.trim()
         ? Number(value)
         : NaN;
-  if (!Number.isFinite(numeric)) throw new Error(`Invalid numeric parameter "${key}".`);
+  if (!Number.isFinite(numeric))
+    throw Object.assign(new Error(`Invalid numeric parameter "${key}".`), {
+      fields: ['parameters', key],
+    });
   const snapped = snap(key, numeric, mode);
   return spec.toInternal ? spec.toInternal(snapped) : snapped;
 }
@@ -153,16 +158,20 @@ export function normalizeParameter(key, value, mode) {
   const spec = PARAMETERS[key];
   switch (spec.kind) {
     case 'number':
-      if (!Number.isFinite(value)) throw new Error(`Invalid numeric parameter "${key}".`);
+      if (!Number.isFinite(value))
+        throw Object.assign(new Error(`Invalid numeric parameter "${key}".`), {
+          fields: ['parameters', key],
+        });
       return fromDisplay(key, spec.toDisplay ? spec.toDisplay(value) : value, mode);
     case 'choice':
-      return requireChoice(value, spec.options, `parameter "${key}"`);
+      return requireChoice(value, spec.options, `parameter "${key}"`, ['parameters', key]);
     case 'boolean':
-      if (typeof value !== 'boolean') throw new Error(`Invalid switch "${key}".`);
+      if (typeof value !== 'boolean')
+        throw Object.assign(new Error(`Invalid switch "${key}".`), { fields: ['parameters', key] });
       return value;
     case 'color':
       if (typeof value !== 'string' || (value !== 'auto' && !/^#[0-9a-f]{6}$/i.test(value)))
-        throw new Error(`Invalid colour "${key}".`);
+        throw Object.assign(new Error(`Invalid colour "${key}".`), { fields: ['parameters', key] });
       return value.toLowerCase();
   }
 }

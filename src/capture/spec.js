@@ -15,7 +15,7 @@ const CAPTURE_DEFAULTS = Object.freeze({
   fps: 30,
 });
 const MAX_PIXELS = 1920 * 1080;
-const MAX_SIDE = 1920;
+export const MAX_SIDE = 1920;
 const PIXEL_FRAME_BUDGET = MAX_PIXELS * 60 * 30;
 export const PAYLOAD_LIMIT = 60 * 1024 * 1024;
 export const FILE_LIMIT = 64 * 1024 * 1024;
@@ -68,11 +68,14 @@ function invalidCapture(path, message) {
  * @param {{width: number, height: number, fps: number, frameCount: number, format: string, container?: string}} options
  */
 export function validateCaptureSpec({ width, height, fps, frameCount, format, container }) {
-  if (
-    ![width, height].every((v) => Number.isInteger(v) && v >= 2 && v <= MAX_SIDE && v % 2 === 0) ||
-    width * height > MAX_PIXELS
-  )
-    invalidCapture('/', 'Capture requires even dimensions up to 1920 pixels / Full HD.');
+  for (const [key, side] of Object.entries({ width, height })) {
+    if (!Number.isInteger(side) || side < 2 || side > MAX_SIDE || side % 2 !== 0)
+      invalidCapture(
+        '/' + key,
+        `Capture requires even dimensions up to ${MAX_SIDE} pixels / Full HD.`
+      );
+  }
+  if (width * height > MAX_PIXELS) invalidCapture('/', 'Capture area exceeds Full HD.');
   if (!FORMATS.includes(format)) invalidCapture('/format', 'Choose a video format.');
   if (!FPS_OPTIONS.includes(fps)) invalidCapture('/fps', 'Choose 24, 30, 60 or 120 FPS.');
   if (!validFrameCount(frameCount))

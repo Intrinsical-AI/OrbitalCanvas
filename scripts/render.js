@@ -1,3 +1,4 @@
+import { parseJson } from '../src/model/json.js';
 import { spawn } from 'node:child_process';
 import {
   link,
@@ -13,7 +14,13 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import { checkFields, invalid, prepareRenderJob, RENDER_JOB } from '../src/capture/render-job.js';
+import {
+  checkFields,
+  invalid,
+  prepareRenderJob,
+  RENDER_JOB,
+  TARGET_CONSTRAINTS,
+} from '../src/capture/render-job.js';
 
 const BUILD = fileURLToPath(new URL('../dist', import.meta.url));
 const ORIGIN = 'https://orbital.test';
@@ -46,6 +53,7 @@ function describe(operation) {
       additionalProperties: false,
       required: render ? ['job', 'target', 'out'] : ['job', 'target'],
       properties: requestFields,
+      allOf: TARGET_CONSTRAINTS,
     },
     example_input: {
       job: { width: 640, height: 360, fps: 30, frameCount: 30 },
@@ -95,24 +103,7 @@ function readRequest(path) {
   const raw = new TextDecoder('utf-8', { fatal: true }).decode(
     readFileSync(path === '-' ? 0 : path)
   );
-  const value = JSON.parse(raw, (key, v) => {
-    if (!key.isWellFormed() || (typeof v === 'string' && !v.isWellFormed()))
-      throw new Error('Invalid Unicode in JSON.');
-    if (typeof v === 'number' && !Number.isFinite(v)) throw new Error('Non-finite number.');
-    return v;
-  });
-  // JSON.parse keeps only the last occurrence. Compare decoded keys per object.
-  const scopes = [];
-  for (const [token, key] of raw.matchAll(/("(?:[^"\\]|\\.)*")\s*(:)?|[{}]/g)) {
-    if (token === '{') scopes.push(new Set());
-    else if (token === '}') scopes.pop();
-    else if (token.endsWith(':')) {
-      const field = JSON.parse(key);
-      if (scopes.at(-1).has(field)) throw new Error('Duplicate JSON field: ' + field);
-      scopes.at(-1).add(field);
-    }
-  }
-  return value;
+  return parseJson(raw);
 }
 
 async function execute(args, controller) {
@@ -217,12 +208,9 @@ function startMaster(file, fps, controller) {
       'matroska',
       file,
     ],
-    { signal: controller.signal, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true }
+    { signal: controller.signal, stdio: ['pipe', 'ignore', 'inherit'], windowsHide: true }
   );
-  let stderr = '';
   let spawnError;
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (text) => (stderr = (stderr + text).slice(-4096)));
   child.stdin.on('error', () => {
     // The write callback handles pipe errors together with ffmpeg's diagnosis.
   });
@@ -232,8 +220,7 @@ function startMaster(file, fps, controller) {
       if (code === 0) resolve();
       else if (spawnError?.code === 'ENOENT')
         reject(new Error('FFmpeg is required for the master target and was not found on PATH.'));
-      else
-        reject(spawnError ?? new Error(stderr.trim() || `FFmpeg exited with ${killedBy ?? code}.`));
+      else reject(spawnError ?? new Error(`FFmpeg exited with ${killedBy ?? code}.`));
     });
   });
   // An async direction callback may still be waiting when the writer fails.

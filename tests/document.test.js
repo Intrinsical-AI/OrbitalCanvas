@@ -292,23 +292,27 @@ describe('current document persistence', () => {
     expect(JSON.parse(store.data.get(PREFS_KEY))).toEqual(prefs);
     expect(readPreferences(store)).toEqual(prefs);
   });
-  it.each(['null', '[]', '{"version":1}', 'broken'])(
-    'invalid saved document %s uses defaults without writing',
-    (value) => {
-      const store = storage({ [DOC_KEY]: value });
-      const loaded = loadDocument('', 'light', store);
-      expect(loaded.document).toEqual(defaultDocument('light'));
-      expect(loaded.error).toContain('Saved composition could not be opened');
-      expect(store.data.get(DOC_KEY)).toBe(value);
-      const saved = storeDocument(defaultDocument('light'), store);
-      expect(saved).toEqual({ ok: true, recoveryKey: DOC_KEY + ':recovery:1' });
-      expect(store.data.get(saved.recoveryKey)).toBe(value);
-      expect(JSON.parse(store.data.get(DOC_KEY))).toEqual({
-        version: 2,
-        ...defaultDocument('light'),
-      });
-    }
-  );
+  it.each([
+    'null',
+    '[]',
+    '{"version":1}',
+    'broken',
+    '{"version":2,"camera":{"zoom":1.5,"\\u007aoom":1}}',
+    '{"version":2,"camera":{"x":1e999}}',
+  ])('invalid saved document %s uses defaults without writing', (value) => {
+    const store = storage({ [DOC_KEY]: value });
+    const loaded = loadDocument('', 'light', store);
+    expect(loaded.document).toEqual(defaultDocument('light'));
+    expect(loaded.error).toContain('Saved composition could not be opened');
+    expect(store.data.get(DOC_KEY)).toBe(value);
+    const saved = storeDocument(defaultDocument('light'), store);
+    expect(saved).toEqual({ ok: true, recoveryKey: DOC_KEY + ':recovery:1' });
+    expect(store.data.get(saved.recoveryKey)).toBe(value);
+    expect(JSON.parse(store.data.get(DOC_KEY))).toEqual({
+      version: 2,
+      ...defaultDocument('light'),
+    });
+  });
   it('never overwrites unreadable bytes when backup fails, or replaces an older recovery', () => {
     const original = 'unreadable';
     const store = storage({ [DOC_KEY]: original, [DOC_KEY + ':recovery:1']: 'earlier' });
@@ -327,6 +331,7 @@ describe('current document persistence', () => {
   });
   it.each([
     'broken',
+    '{"shortcuts":true,"shortcuts":false}',
     '{"capture":{"fps":29,"extra":"keep"},"unrecognized":1}',
     '{"groups":{"motion":1,"style":true}}',
     '{"capture":{"resolution":["screen"],"duration":{"toString":1}}}',

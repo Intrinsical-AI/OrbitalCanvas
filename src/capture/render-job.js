@@ -1,9 +1,53 @@
-import { applyFields, fieldChanges, validateDocument } from '../model/document.js';
-import { FPS_OPTIONS, validFrameCount, validateCaptureSpec } from './spec.js';
+import {
+  CAMERA_DEFAULTS,
+  CAMERA_MODES,
+  VIEWS,
+  APPEARANCES,
+  applyFields,
+  fieldChanges,
+  validateDocument,
+} from '../model/document.js';
+import { PARAMETERS, RANGE_MODES } from '../model/parameters.js';
+import { FPS_OPTIONS, MAX_SIDE, validFrameCount, validateCaptureSpec } from './spec.js';
 
 export const PASS_LAYERS = ['background', 'particles', 'edges'];
 const LAYERS = ['composite', ...PASS_LAYERS];
 const positive = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
+const object = (properties) => ({ type: 'object', additionalProperties: false, properties });
+const documentFields = object({
+  view: { enum: VIEWS },
+  appearance: { enum: APPEARANCES },
+  rangeMode: { enum: RANGE_MODES },
+  parameters: object(
+    Object.fromEntries(
+      Object.entries(PARAMETERS).map(([key, spec]) => {
+        if ('options' in spec) return [key, { enum: spec.options }];
+        if (spec.kind === 'color')
+          return [key, { type: 'string', pattern: '^(auto|#[A-Fa-f0-9]{6})$' }];
+        return [key, { type: spec.kind }];
+      })
+    )
+  ),
+  camera: object(
+    Object.fromEntries(
+      Object.entries(CAMERA_DEFAULTS).map(([key, value]) => [
+        key,
+        key === 'mode' ? { enum: CAMERA_MODES } : { type: typeof value },
+      ])
+    )
+  ),
+});
+
+const side = { type: 'integer', minimum: 2, maximum: MAX_SIDE, multipleOf: 2 };
+const forTarget = (target, constraints) => ({
+  if: { properties: { target: { const: target } } },
+  then: { properties: { job: { properties: constraints } } },
+});
+export const TARGET_CONSTRAINTS = [
+  forTarget('video', { width: side, height: side, layers: { const: ['composite'] } }),
+  forTarget('master', { layers: { maxItems: 1 } }),
+];
+
 export const RENDER_JOB = {
   type: 'object',
   required: ['width', 'height', 'fps', 'frameCount'],
@@ -13,8 +57,12 @@ export const RENDER_JOB = {
     height: positive,
     fps: { enum: FPS_OPTIONS },
     frameCount: { ...positive, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1000) },
-    document: { type: 'object', description: 'Capture document in model units.' },
-    preRollFrames: { type: 'integer', minimum: 0 },
+    document: { ...documentFields, description: 'Capture document in model units.' },
+    preRollFrames: {
+      type: 'integer',
+      minimum: 0,
+      maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1000) - 1,
+    },
     population: { enum: ['full', 'intro'] },
     layers: { type: 'array', items: { enum: LAYERS }, minItems: 1, uniqueItems: true },
     events: {
@@ -23,7 +71,7 @@ export const RENDER_JOB = {
         type: 'object',
         required: ['at', 'patch'],
         additionalProperties: false,
-        properties: { at: { type: 'number' }, patch: { type: 'object' } },
+        properties: { at: { type: 'number' }, patch: documentFields },
       },
     },
     births: { type: 'array', items: { type: 'number' } },
@@ -34,15 +82,14 @@ export function invalid(path, message) {
   throw Object.assign(new Error(message), { path });
 }
 
+const pointer = (key) => '/' + key.replaceAll('~', '~0').replaceAll('/', '~1');
+const errorPath = (path, error) => path + (error.fields ?? []).map(pointer).join('');
+
 export function checkFields(value, fields, path) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     invalid(path || '/', 'Expected a JSON object.');
   for (const key of Object.keys(value)) {
-    if (!fields.includes(key))
-      invalid(
-        `${path}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`,
-        `Unknown field "${key}".`
-      );
+    if (!fields.includes(key)) invalid(path + pointer(key), `Unknown field "${key}".`);
   }
 }
 
@@ -118,7 +165,7 @@ export function prepareRenderJob(input, { target, container, format } = {}) {
   try {
     document = validateDocument(input.document === undefined ? {} : input.document);
   } catch (error) {
-    invalid('/document', error.message);
+    invalid(errorPath('/document', error), error.message);
   }
 
   if (!Array.isArray(events)) invalid('/events', 'Events must be a list.');
@@ -148,7 +195,7 @@ export function prepareRenderJob(input, { target, container, format } = {}) {
     try {
       changes = fieldChanges(projected, event.patch);
     } catch (error) {
-      invalid(path, `Event ${index}: ${error.message}`);
+      invalid(errorPath(path, error), `Event ${index}: ${error.message}`);
     }
     const fixedPopulation = projected.parameters.spawnMode === 'static';
     const rebuild = changes.find(

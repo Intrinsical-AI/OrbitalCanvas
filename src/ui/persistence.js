@@ -8,12 +8,14 @@ import {
 import {
   APPEARANCES,
   CAMERA_DEFAULTS,
+  CAMERA_MODES,
   cameraToDisplay,
   cameraFromDisplay,
   VIEWS,
   defaultDocument,
   validateDocument,
 } from '../model/document.js';
+import { parseJson } from '../model/json.js';
 import { capturePreferences } from '../capture/spec.js';
 
 const DOCUMENT_KEY = 'orbital-canvas:document:v2';
@@ -25,8 +27,9 @@ const linkOptions = [
   ['appearance', 'appearance', APPEARANCES],
 ];
 const orbitalNumbers = ['yaw', 'pitch', 'zoom'];
-const freeNumbers = ['x', 'y', 'z', 'freeYaw', 'freePitch', 'roll', 'freeZoom'];
-const cameraNumbers = [...orbitalNumbers, ...freeNumbers];
+const cameraNumbers = Object.keys(CAMERA_DEFAULTS).filter(
+  (key) => typeof CAMERA_DEFAULTS[key] === 'number'
+);
 const optionalParameters = new Set(['fadeDuration', 'continuousChords']);
 const linkParameters = Object.keys(PARAMETERS).filter((key) => key !== 'spawnMode');
 const linkKeys = new Set([
@@ -83,7 +86,7 @@ export function encodeDocument(doc) {
   }
   for (const key of cameraNumbers) {
     const value = doc.camera[key];
-    if (freeNumbers.includes(key) && value === CAMERA_DEFAULTS[key]) continue;
+    if (!orbitalNumbers.includes(key) && value === CAMERA_DEFAULTS[key]) continue;
     params.set(key, String(cameraToDisplay(key, value)));
   }
   params.set('orbit', doc.camera.autoOrbit ? '1' : '0');
@@ -119,8 +122,7 @@ export function decodeDocument(text) {
   }
   if (params.has('orbit'))
     input.camera.autoOrbit = linkChoice('orbit', params.get('orbit'), ['0', '1']) === '1';
-  if (params.has('mode'))
-    input.camera.mode = linkChoice('mode', params.get('mode'), ['orbit', 'free']);
+  if (params.has('mode')) input.camera.mode = linkChoice('mode', params.get('mode'), CAMERA_MODES);
   return validateDocument(input);
 }
 
@@ -155,7 +157,7 @@ export function loadDocument(hash, appearance, storage) {
     const saved = target.getItem(DOCUMENT_KEY);
     if (saved !== null) {
       try {
-        return { document: decodeStoredDocument(JSON.parse(saved)), source: 'storage' };
+        return { document: decodeStoredDocument(parseJson(saved)), source: 'storage' };
       } catch (error) {
         return {
           document: defaultDocument(appearance),
@@ -198,7 +200,7 @@ function store(key, value, normalize, storage) {
     if (saved !== null) {
       let retained = false;
       try {
-        const parsed = JSON.parse(saved);
+        const parsed = parseJson(saved);
         retained = retainsFields(parsed, normalize(parsed));
       } catch {
         // Keep the original text below if it cannot be normalized.
@@ -240,7 +242,9 @@ function normalizePreferences(saved) {
 
 export function readPreferences(storage) {
   try {
-    return normalizePreferences(JSON.parse((storage ?? localStorage).getItem(PREFERENCES_KEY)));
+    return normalizePreferences(
+      parseJson((storage ?? localStorage).getItem(PREFERENCES_KEY) ?? 'null')
+    );
   } catch {
     return normalizePreferences(null);
   }

@@ -61,6 +61,20 @@ it('validates preflight without a browser or output, preserving the captured mod
     for (const [data, path] of [
       [{ ...request, job: { ...job, preRollFrame: 31 } }, '/job/preRollFrame'],
       [{ ...request, job: null }, '/job'],
+      [{ ...request, job: { ...job, width: 63 } }, '/job/width'],
+      [{ ...request, job: { ...job, height: 1940 } }, '/job/height'],
+      [
+        { ...request, job: { ...job, document: { parameters: { speedx: 1 } } } },
+        '/job/document/parameters/speedx',
+      ],
+      [
+        { ...request, job: { ...job, events: [{ at: 0, patch: { camera: { zoom: false } } }] } },
+        '/job/events/0/patch/camera/zoom',
+      ],
+      [
+        { ...request, job: { ...job, document: { parameters: { shape: 'bad' } } } },
+        '/job/document/parameters/shape',
+      ],
       [{ ...request, job: { ...job, fps: 12 } }, '/job/fps'],
       [{ ...request, job: { ...job, events: [{ 'a/b~c': true }] } }, '/job/events/0/a~1b~0c'],
       [{ ...request, out: 'job.mkv' }, '/out'],
