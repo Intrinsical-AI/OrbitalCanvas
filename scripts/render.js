@@ -1,3 +1,4 @@
+import { parseJson } from '../src/model/json.js';
 import { spawn } from 'node:child_process';
 import {
   link,
@@ -102,24 +103,7 @@ function readRequest(path) {
   const raw = new TextDecoder('utf-8', { fatal: true }).decode(
     readFileSync(path === '-' ? 0 : path)
   );
-  const value = JSON.parse(raw, (key, v) => {
-    if (!key.isWellFormed() || (typeof v === 'string' && !v.isWellFormed()))
-      throw new Error('Invalid Unicode in JSON.');
-    if (typeof v === 'number' && !Number.isFinite(v)) throw new Error('Non-finite number.');
-    return v;
-  });
-  // JSON.parse keeps only the last occurrence. Compare decoded keys per object.
-  const scopes = [];
-  for (const [token, key] of raw.matchAll(/("(?:[^"\\]|\\.)*")\s*(:)?|[{}]/g)) {
-    if (token === '{') scopes.push(new Set());
-    else if (token === '}') scopes.pop();
-    else if (token.endsWith(':')) {
-      const field = JSON.parse(key);
-      if (scopes.at(-1).has(field)) throw new Error('Duplicate JSON field: ' + field);
-      scopes.at(-1).add(field);
-    }
-  }
-  return value;
+  return parseJson(raw);
 }
 
 async function execute(args, controller) {
