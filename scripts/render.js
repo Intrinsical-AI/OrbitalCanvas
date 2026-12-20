@@ -13,7 +13,13 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import { checkFields, invalid, prepareRenderJob, RENDER_JOB } from '../src/capture/render-job.js';
+import {
+  checkFields,
+  invalid,
+  prepareRenderJob,
+  RENDER_JOB,
+  TARGET_CONSTRAINTS,
+} from '../src/capture/render-job.js';
 
 const BUILD = fileURLToPath(new URL('../dist', import.meta.url));
 const ORIGIN = 'https://orbital.test';
@@ -46,6 +52,7 @@ function describe(operation) {
       additionalProperties: false,
       required: render ? ['job', 'target', 'out'] : ['job', 'target'],
       properties: requestFields,
+      allOf: TARGET_CONSTRAINTS,
     },
     example_input: {
       job: { width: 640, height: 360, fps: 30, frameCount: 30 },
@@ -217,12 +224,9 @@ function startMaster(file, fps, controller) {
       'matroska',
       file,
     ],
-    { signal: controller.signal, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true }
+    { signal: controller.signal, stdio: ['pipe', 'ignore', 'inherit'], windowsHide: true }
   );
-  let stderr = '';
   let spawnError;
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (text) => (stderr = (stderr + text).slice(-4096)));
   child.stdin.on('error', () => {
     // The write callback handles pipe errors together with ffmpeg's diagnosis.
   });
@@ -232,8 +236,7 @@ function startMaster(file, fps, controller) {
       if (code === 0) resolve();
       else if (spawnError?.code === 'ENOENT')
         reject(new Error('FFmpeg is required for the master target and was not found on PATH.'));
-      else
-        reject(spawnError ?? new Error(stderr.trim() || `FFmpeg exited with ${killedBy ?? code}.`));
+      else reject(spawnError ?? new Error(`FFmpeg exited with ${killedBy ?? code}.`));
     });
   });
   // An async direction callback may still be waiting when the writer fails.

@@ -28,6 +28,7 @@ export const cameraFromDisplay = (key, value) =>
   CAMERA_ANGLES.has(key) ? value * (Math.PI / 180) : value;
 
 const PITCH_LIMIT = (89 * Math.PI) / 180;
+export const CAMERA_MODES = ['orbit', 'free'];
 export const VIEWS = ['2d', '3d'];
 export const APPEARANCES = ['dark', 'light'];
 
@@ -37,31 +38,28 @@ export function wrapYaw(yaw) {
     : ((((yaw + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
 }
 
-function fields(input, allowed, label) {
+function fields(input, allowed, label, parent = []) {
   if (!input || typeof input !== 'object' || Array.isArray(input))
-    throw new Error(`Invalid ${label}: expected an object.`);
+    throw Object.assign(new Error(`Invalid ${label}: expected an object.`), { fields: parent });
   const keys = Object.keys(input);
   for (const key of keys)
-    if (!Object.hasOwn(allowed, key)) throw new Error(`Unknown ${label} field "${key}".`);
+    if (!Object.hasOwn(allowed, key))
+      throw Object.assign(new Error(`Unknown ${label} field "${key}".`), {
+        fields: [...parent, key],
+      });
   return keys;
 }
 
 function normalizeCamera(camera, rangeMode) {
-  for (const key of [
-    'yaw',
-    'pitch',
-    'zoom',
-    'x',
-    'y',
-    'z',
-    'freeYaw',
-    'freePitch',
-    'roll',
-    'freeZoom',
-  ])
-    if (!Number.isFinite(camera[key])) throw new Error(`Invalid camera field "${key}".`);
-  if (typeof camera.autoOrbit !== 'boolean') throw new Error('Invalid camera field "autoOrbit".');
-  const mode = requireChoice(camera.mode, ['orbit', 'free'], 'camera mode');
+  for (const [key, value] of Object.entries(CAMERA_DEFAULTS)) {
+    if (
+      typeof value === 'number'
+        ? !Number.isFinite(camera[key])
+        : typeof camera[key] !== typeof value
+    )
+      throw Object.assign(new Error(`Invalid camera field "${key}".`), { fields: ['camera', key] });
+  }
+  const mode = requireChoice(camera.mode, CAMERA_MODES, 'camera mode', ['camera', 'mode']);
   return {
     ...camera,
     yaw: wrapYaw(camera.yaw),
@@ -109,7 +107,7 @@ export function fieldChanges(document, patch) {
     add(null, 'appearance', requireChoice(patch.appearance, APPEARANCES, 'appearance'));
 
   const parameters = patch.parameters === undefined ? {} : patch.parameters;
-  const provided = fields(parameters, PARAMETERS, 'parameter');
+  const provided = fields(parameters, PARAMETERS, 'parameter', ['parameters']);
   for (const key of mode === document.rangeMode ? provided : Object.keys(PARAMETERS))
     add(
       'parameters',
@@ -122,7 +120,7 @@ export function fieldChanges(document, patch) {
     );
   if (patch.camera !== undefined || mode !== document.rangeMode) {
     const cameraPatch = patch.camera === undefined ? {} : patch.camera;
-    fields(cameraPatch, CAMERA_DEFAULTS, 'camera');
+    fields(cameraPatch, CAMERA_DEFAULTS, 'camera', ['camera']);
     const camera = normalizeCamera({ ...document.camera, ...cameraPatch }, mode);
     for (const key of Object.keys(camera)) add('camera', key, camera[key]);
   }
