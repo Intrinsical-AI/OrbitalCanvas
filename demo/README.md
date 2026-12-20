@@ -54,7 +54,8 @@ Para cambiar el texto, la duración o el encuadre de una captura, crea en la tom
 un `linea.edicion.json` por identificador de plano, por ejemplo
 `{"turquesa":{"dur":6,"zoom":1.4}}`. También admite `centro` con `x` e `y` en
 píxeles CSS y `rotulo`. Conserva `linea.json` intacto para verificar los originales.
-El montaje reconoce como parcial una toma v0 sin la terminal y la descarga de vídeo.
+El montaje se declara parcial si faltan el arranque en terminal, la imagen PNG
+mostrada o la reproducción del vídeo descargado. El cierre solo anuncia lo visto.
 Para remontarla conserva el archivo histórico y trabaja en una copia de sus piezas.
 
 Archiva las entregas y piezas fuera del repo en

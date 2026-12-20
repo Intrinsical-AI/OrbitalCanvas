@@ -73,9 +73,13 @@ def secuencia(original, contexto, terminal):
             "archivo": descargas["video"]["archivo"], "bloque": CASO, "dur": 6,
             "rotulo": "",  # Se reproduce la descarga íntegra, sin taparla con rótulos.
         })
+        resumen = (
+            "Dos archivos\nYa tenemos la portada PNG y la cabecera de seis segundos."
+            if any(p["id"] == "imagen" for p in planos)
+            else "Vídeo exportado\nYa tenemos la cabecera de seis segundos."
+        )
         concepto("cierre", CIERRE,
-                 "Dos archivos\nYa tenemos la portada PNG y la cabecera de seis segundos. "
-                 "Prueba otra plantilla en\n" + PUBLICA,
+                 resumen + " Prueba otra plantilla en\n" + PUBLICA,
                  8, "Orbital Canvas y Capture", "orbita", "enlace")
     return planos
 
@@ -89,10 +93,13 @@ def capitulos(planos):
         })
         g["fin_s"] = p["fin_s"]
         g["planos"].append(p["id"])
+        g.setdefault("intervalos", []).append({
+            "plano": p["id"], "inicio_s": p["inicio_s"], "fin_s": p["fin_s"],
+        })
     necesarios = {
         INTRO: {"portada"}, MAPA: {"movimiento", "salidas", "compartir"},
         ARRANQUE: {"instalar", "servidor", "guardado"},
-        CASO: {"inicio", "exposure", "inclinacion", "video", "exportacion", "reproduccion"},
+        CASO: {"inicio", "exposure", "inclinacion", "fotograma", "imagen", "video", "exportacion", "reproduccion"},
         CIERRE: {"cierre"},
     }
     incluidos = [b for b in BLOQUES if necesarios[b].issubset(grupos.get(b, {}).get("planos", []))]
