@@ -145,7 +145,7 @@ describe('current document persistence', () => {
       if (key === DOC_KEY + ':recovery:1') setItem(DOC_KEY, JSON.stringify(newer));
     };
 
-    expect(storeDocument(defaultDocument(), store)).toMatchObject({
+    expect(storeDocument(defaultDocument(), raw, store)).toMatchObject({
       ok: false,
       error: expect.stringContaining('changed'),
     });
@@ -257,7 +257,7 @@ describe('current document persistence', () => {
     const doc = { version: 2, ...saved };
     saved.parameters.numPoints = 12;
     const store = storage({ [DOC_KEY]: JSON.stringify(doc) });
-    expect(loadDocument('', 'dark', store)).toEqual({ document: saved, source: 'storage' });
+    expect(loadDocument('', 'dark', store)).toMatchObject({ document: saved, source: 'storage' });
     expect(loadDocument('#v=2&numPoints=24', 'dark', store).document.parameters.numPoints).toBe(24);
     expect(loadDocument('#v=1', 'dark', store)).toMatchObject({
       document: defaultDocument(),
@@ -274,7 +274,7 @@ describe('current document persistence', () => {
     const saved = { version: 2, ...defaultDocument() };
     saved.parameters.numPoints = 12;
     const store = storage({ [DOC_KEY]: JSON.stringify(saved) });
-    expect(loadDocument('#v=2&' + fragment, 'light', store)).toEqual({
+    expect(loadDocument('#v=2&' + fragment, 'light', store)).toMatchObject({
       document: defaultDocument('light'),
       source: 'defaults',
       error,
@@ -284,7 +284,7 @@ describe('current document persistence', () => {
   it('keeps current storage keys and writes only validated current snapshots', () => {
     const store = storage();
     const doc = defaultDocument();
-    expect(storeDocument(doc, store)).toEqual({ ok: true, recoveryKey: null });
+    expect(storeDocument(doc, null, store)).toMatchObject({ ok: true, recoveryKey: null });
     expect(JSON.parse(store.data.get(DOC_KEY))).toEqual({ version: 2, ...doc });
     const prefs = readPreferences(store);
     prefs.capture.resolution = 'feed';
@@ -305,8 +305,12 @@ describe('current document persistence', () => {
     expect(loaded.document).toEqual(defaultDocument('light'));
     expect(loaded.error).toContain('Saved composition could not be opened');
     expect(store.data.get(DOC_KEY)).toBe(value);
-    const saved = storeDocument(defaultDocument('light'), store);
-    expect(saved).toEqual({ ok: true, recoveryKey: DOC_KEY + ':recovery:1' });
+    const saved = storeDocument(defaultDocument('light'), loaded.base, store);
+    expect(saved).toEqual({
+      ok: true,
+      base: store.getItem(DOC_KEY),
+      recoveryKey: DOC_KEY + ':recovery:1',
+    });
     expect(store.data.get(saved.recoveryKey)).toBe(value);
     expect(JSON.parse(store.data.get(DOC_KEY))).toEqual({
       version: 2,
@@ -322,10 +326,13 @@ describe('current document persistence', () => {
         throw new Error('quota');
       },
     };
-    expect(storeDocument(defaultDocument(), blocked)).toEqual({ ok: false, error: 'quota' });
+    expect(storeDocument(defaultDocument(), original, blocked)).toEqual({
+      ok: false,
+      error: 'quota',
+    });
     expect(store.data.get(DOC_KEY)).toBe(original);
-    const result = storeDocument(defaultDocument(), store);
-    expect(result).toEqual({ ok: true, recoveryKey: DOC_KEY + ':recovery:2' });
+    const result = storeDocument(defaultDocument(), original, store);
+    expect(result).toMatchObject({ ok: true, recoveryKey: DOC_KEY + ':recovery:2' });
     expect(store.data.get(DOC_KEY + ':recovery:1')).toBe('earlier');
     expect(store.data.get(result.recoveryKey)).toBe(original);
   });
@@ -362,7 +369,10 @@ describe('current document persistence', () => {
     const loaded = loadDocument('', 'dark', store);
     expect(loaded.document.parameters.fadeDuration).toBe(1.2);
     const recoveryKey = DOC_KEY + ':recovery:1';
-    expect(storeDocument(loaded.document, store)).toEqual({ ok: true, recoveryKey });
+    expect(storeDocument(loaded.document, loaded.base, store)).toMatchObject({
+      ok: true,
+      recoveryKey,
+    });
     expect(store.data.get(recoveryKey)).toBe(raw);
   });
 
@@ -388,8 +398,8 @@ describe('current document persistence', () => {
       expect(decoded.camera[key]).toBeCloseTo(doc.camera[key], 12);
     }
     const store = storage();
-    expect(storeDocument(doc, store)).toMatchObject({ ok: true });
-    expect(loadDocument('', 'dark', store)).toEqual({ document: doc, source: 'storage' });
+    expect(storeDocument(doc, null, store)).toMatchObject({ ok: true });
+    expect(loadDocument('', 'dark', store)).toMatchObject({ document: doc, source: 'storage' });
   });
 
   it('handles blocked storage and validates preferences independently', () => {
@@ -401,7 +411,7 @@ describe('current document persistence', () => {
         throw new Error('blocked');
       },
     };
-    expect(storeDocument(defaultDocument(), blocked)).toMatchObject({
+    expect(storeDocument(defaultDocument(), null, blocked)).toMatchObject({
       ok: false,
       error: 'blocked',
     });
@@ -419,3 +429,17 @@ describe('current document persistence', () => {
     });
   });
 });
+
+it.each(['', '#v=2&numPoints=24'])(
+  'compares the loaded storage value on each edit (%s)',
+  (hash) => {
+    const store = storage();
+    const loaded = loadDocument(hash, 'dark', store);
+    const first = storeDocument(loaded.document, loaded.base, store);
+    expect(first.base).toBe(store.getItem(DOC_KEY));
+    expect(storeDocument(loaded.document, first.base, store).ok).toBe(true);
+    store.setItem(DOC_KEY, 'another tab');
+    expect(storeDocument(loaded.document, first.base, store).ok).toBe(false);
+    expect(store.getItem(DOC_KEY)).toBe('another tab');
+  }
+);

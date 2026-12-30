@@ -154,7 +154,15 @@ export function fromDisplay(key, value, mode) {
   return spec.toInternal ? spec.toInternal(snapped) : snapped;
 }
 
-export function normalizeParameter(key, value, mode) {
+// Render jobs can bypass the editor grid, but counts and bounds still apply.
+const counts = new Set(['numPoints', 'maxRings', 'ringCount']);
+export function boundParameter(key, value, mode) {
+  const { min, max } = rangeBounds(key, mode);
+  const { toInternal } = PARAMETERS[key];
+  return toInternal ? clamp(value, toInternal(min), toInternal(max)) : clamp(value, min, max);
+}
+
+export function normalizeParameter(key, value, mode, precision = 'grid') {
   const spec = PARAMETERS[key];
   switch (spec.kind) {
     case 'number':
@@ -162,6 +170,7 @@ export function normalizeParameter(key, value, mode) {
         throw Object.assign(new Error(`Invalid numeric parameter "${key}".`), {
           fields: ['parameters', key],
         });
+      if (precision === 'continuous' && !counts.has(key)) return boundParameter(key, value, mode);
       return fromDisplay(key, spec.toDisplay ? spec.toDisplay(value) : value, mode);
     case 'choice':
       return requireChoice(value, spec.options, `parameter "${key}"`, ['parameters', key]);

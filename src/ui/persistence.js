@@ -145,35 +145,27 @@ function decodeStoredDocument(saved) {
 }
 
 export function loadDocument(hash, appearance, storage) {
+  let base;
+  let error;
+  try {
+    base = (storage ?? localStorage).getItem(DOCUMENT_KEY);
+  } catch (e) {
+    error = `Could not read saved composition: ${e.message}`;
+  }
   if (hash) {
     try {
-      return { document: decodeDocument(hash), source: 'link' };
-    } catch (error) {
-      return { document: defaultDocument(appearance), source: 'defaults', error: error.message };
+      return { document: decodeDocument(hash), source: 'link', base, error };
+    } catch (e) {
+      error = e.message;
+    }
+  } else if (typeof base === 'string') {
+    try {
+      return { document: decodeStoredDocument(parseJson(base)), source: 'storage', base };
+    } catch (e) {
+      error = `Saved composition could not be opened: ${e.message} Original data is retained for recovery.`;
     }
   }
-  try {
-    const target = storage ?? localStorage;
-    const saved = target.getItem(DOCUMENT_KEY);
-    if (saved !== null) {
-      try {
-        return { document: decodeStoredDocument(parseJson(saved)), source: 'storage' };
-      } catch (error) {
-        return {
-          document: defaultDocument(appearance),
-          source: 'defaults',
-          error: `Saved composition could not be opened: ${error.message} Original data is retained for recovery.`,
-        };
-      }
-    }
-  } catch (error) {
-    return {
-      document: defaultDocument(appearance),
-      source: 'defaults',
-      error: `Could not read saved composition: ${error.message}`,
-    };
-  }
-  return { document: defaultDocument(appearance), source: 'defaults' };
+  return { document: defaultDocument(appearance), source: 'defaults', base, error };
 }
 
 /** Missing fields can get defaults. Provided values must survive normalization. */
@@ -191,11 +183,15 @@ function retainsFields(original, normalized) {
 }
 
 /** Before an authored save, preserve unreadable or lossy originals byte for byte. */
-function store(key, value, normalize, storage) {
+function store(key, value, normalize, storage, base) {
   try {
     const target = storage ?? localStorage;
     const serialized = JSON.stringify(normalize(value));
     const saved = target.getItem(key);
+    if (key === DOCUMENT_KEY && saved !== base)
+      throw new Error(
+        'The saved composition changed. Copy a link to keep your edits before reloading.'
+      );
     let recoveryKey = null;
     if (saved !== null) {
       let retained = false;
@@ -210,20 +206,21 @@ function store(key, value, normalize, storage) {
     if (target.getItem(key) !== saved)
       throw new Error('Saved data changed while preparing to write it.');
     target.setItem(key, serialized);
-    return { ok: true, recoveryKey };
+    return { ok: true, recoveryKey, ...(key === DOCUMENT_KEY && { base: serialized }) };
   } catch (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, error: error.message, base: undefined, recoveryKey: undefined };
   }
 }
-export const storeDocument = (document, storage) =>
+export const storeDocument = (document, base, storage) =>
   store(
     DOCUMENT_KEY,
     { version: 2, ...document },
     (saved) => ({ version: 2, ...decodeStoredDocument(saved) }),
-    storage
+    storage,
+    base
   );
 export const storePreferences = (preferences, storage) =>
-  store(PREFERENCES_KEY, preferences, normalizePreferences, storage);
+  store(PREFERENCES_KEY, preferences, normalizePreferences, storage, undefined);
 
 function normalizePreferences(saved) {
   if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {};
