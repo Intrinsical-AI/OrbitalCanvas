@@ -302,3 +302,108 @@ test('CLI publication leaves an empty output directory created during rendering 
     await completion.catch(() => {});
   }
 });
+
+test('ranges keep native trails, direction, births and absolute layer names while videos start at zero', async ({
+  browserName,
+}, info) => {
+  test.skip(browserName !== 'chromium', 'The CLI uses Chromium.');
+  const { directory } = await fixture(info);
+  const request = join(directory, 'range.json');
+  const module = join(directory, 'direction.mjs');
+  await writeFile(
+    module,
+    `let n=-4;
+  export default ({index, time, document}) => {
+    if (index!==n++ || time!==index/60) throw Error('Direction skipped a frame');
+    if(index===7 && document.parameters.lineWidth!==2.26) throw Error('Lost precision');
+    return index===8 ? {edgeStride:1} : {};
+  }`
+  );
+  const scene = {
+    ...job,
+    precision: 'continuous',
+    frameCount: 16,
+    preRollFrames: 4,
+    population: 'intro',
+    births: [{ frame: -1 }, 1 / 40, { frame: 6 }],
+    edgeStride: 2,
+    document: {
+      parameters: { numPoints: 12, shape: 'disc', trailHalfLife: 0.23, chordAlpha: 0.51 },
+    },
+    tracks: [
+      {
+        field: 'camera.pitch',
+        interpolation: 'smooth',
+        keys: [
+          { frame: -3, value: 0 },
+          { frame: 13, value: 1.4 },
+        ],
+      },
+      {
+        field: 'edgeStride',
+        interpolation: 'step',
+        keys: [
+          { frame: 5, value: 4 },
+          { frame: 10, value: null },
+        ],
+      },
+    ],
+    events: [{ frame: 7, patch: { parameters: { lineWidth: 2.26 } } }],
+  };
+  const range = { start: 7, end: 12 };
+  async function render(name, target, selection, settings = {}) {
+    const out = join(directory, name);
+    await writeFile(
+      request,
+      JSON.stringify({ target, out, range: selection, module, job: scene, ...settings })
+    );
+    await execute(process.execPath, ['scripts/render.js', 'call', 'render', '--input', request]);
+    return out;
+  }
+  const full = await render('full.mkv', 'master');
+  const part = await render('part.mkv', 'master', range);
+  await probe(part, 5, ['ffv1'], { alpha: true });
+  const all = await pixels('-i', full);
+  const bytes = job.width * job.height * 4;
+  const cut = all.subarray(7 * bytes, 12 * bytes);
+  expect((await pixels('-i', part)).equals(cut)).toBe(true);
+  const layerPath = await render('part', 'layers', range, {
+    job: { ...scene, layers: ['composite'] },
+  });
+  expect((await readdir(join(layerPath, 'composite'))).sort()).toEqual(
+    [7, 8, 9, 10, 11].map((i) => String(i).padStart(6, '0') + '.png')
+  );
+  const png = await pixels(
+    '-framerate',
+    '60',
+    '-start_number',
+    '7',
+    '-i',
+    join(layerPath, 'composite', '%06d.png')
+  );
+  expect(png.equals(cut)).toBe(true);
+  const video = await render('part.mp4', 'video', range);
+  await probe(video, 5, ['h264']);
+  const preview = await render('review', 'preview', range, { sheetFrames: [7, 11] });
+  expect((await readdir(preview)).sort()).toEqual(['preview.mp4', 'sheet.png']);
+  await probe(join(preview, 'preview.mp4'), 5, ['h264']);
+  const sheet = await pixels('-i', join(preview, 'sheet.png'));
+  expect(sheet.length).toBe(352 * 98 * 4);
+  expect(sheet.some((v, i) => i % 4 !== 3 && v > 150)).toBe(true);
+  await expect(render('review', 'preview', range)).rejects.toThrow(/output already exists/);
+});
+
+test('preview reports invalid dynamic strides with the absolute frame and discards staging', async ({
+  browserName,
+}, info) => {
+  test.skip(browserName !== 'chromium', 'The CLI uses Chromium.');
+  const { input, directory } = await fixture(info, {
+    document: { parameters: { numPoints: 3, spawnMode: 'static', ringCount: 1 } },
+    tracks: [{ field: 'edgeStride', interpolation: 'step', keys: [{ frame: 3, value: 3 }] }],
+  });
+  const out = join(directory, 'failed');
+  await expect(execute(process.execPath, command(input, 'preview', out))).rejects.toThrow(
+    /Frame 3: edgeStride/
+  );
+  expect(await readdir(directory)).toEqual(['job.json']);
+});

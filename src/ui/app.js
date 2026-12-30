@@ -134,6 +134,7 @@ export class App {
   }
   loadComposition(hash) {
     const result = loadDocument(hash, systemAppearance());
+    this.storageBase = result.base;
     if (this.reducedMotion && result.source === 'defaults')
       result.document.camera.autoOrbit = false;
     return result;
@@ -155,6 +156,12 @@ export class App {
     if (input) focused.blur();
     this.finishEdit();
     this.pressedKeys.clear();
+    if (this.dirty) {
+      const current = new URL(location.href);
+      current.hash = this.documentHash;
+      this.replaceHash(current);
+      return false;
+    }
     this.documentHash = location.hash;
     this.sharing.clear();
     this.capture.invalidatePng();
@@ -163,9 +170,7 @@ export class App {
 
     const incoming = this.loadComposition(this.documentHash);
     this.editor.load(incoming.document);
-    if (this.dirty) setText(e.storageNotice, 'The previous composition could not be saved.');
-    else setText(e.storageNotice, this.recoveryNotice);
-    this.dirty = false;
+    setText(e.storageNotice, this.recoveryNotice);
     this.restart('full');
     this.flushArtwork();
     this.paintHistory();
@@ -267,7 +272,8 @@ export class App {
     this.persist();
   }
   persist() {
-    const result = storeDocument(this.document);
+    const result = storeDocument(this.document, this.storageBase);
+    if (result.ok) this.storageBase = result.base;
     this.dirty = !result.ok;
     if (result.recoveryKey)
       this.recoveryNotice = `Original composition retained in local storage: ${result.recoveryKey}.`;

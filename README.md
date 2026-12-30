@@ -257,6 +257,20 @@ jq '{target:"layers",out:"passes",module:"direction.mjs",job:.}' piece.json | no
 jq '{target:"master",out:"piece.mkv",job:.}' piece.json | node scripts/render.js call render --input -
 ```
 
+To try a complete example, run the following from the project root after building.
+
+```bash
+node scripts/render.js call check --input docs/directed-preview.json
+node scripts/render.js call render --input docs/directed-preview.json
+```
+
+[The example](docs/directed-preview.json) follows a camera turn and switches connections
+between frames 59 and 60. Expect one `wrapped` warning for the final yaw of 4.25 radians.
+The turn continues across π and the camera stores the equivalent orientation in its
+usual interval. Compare frames 59 and 60 in `orbit-review/sheet.png` and watch
+`orbit-review/preview.mp4`. To render the same interval at full resolution, change
+`target` to `master`, remove `sheetFrames`, and choose a new `.mkv` output.
+
 **Copy render job** exports the composition, dimensions, FPS and frame count.
 Use it as `job` in the request, preserving the model units. If clipboard access
 fails, copy the JSON from the displayed field. The examples use jq to wrap that JSON.
@@ -273,6 +287,12 @@ Check the destination before retrying an interrupted render.
 - **Video** exports the opaque `composite` only. It uses the Capture codec probes,
   even-dimension limit and memory guards. MP4 requests H.264 through 60 FPS and allows
   AV1 at 120 FPS. WebM tries VP9 then VP8.
+- **Preview** writes a new directory containing `preview.mp4` (through 60 FPS) or
+  `preview.webm` (120 FPS) and `sheet.png`. It draws the composite once at the original FPS,
+  fitting it to a 640-pixel long edge with even dimensions. Up to twelve evenly spaced
+  frames are labelled with their original indices. For specific frames, set `sheetFrames`
+  on the request to one to twelve strictly increasing indices inside the output range.
+  Preview uses the video memory guards. Audio and final editing are external.
 - **Layers** writes indexed PNGs such as `passes/edges/000000.png`. By default it exports
   `background`, `particles` and `edges`. Set `layers` to choose from those names and
   `composite`. Particles and edges have transparent backgrounds and separate trails.
@@ -283,6 +303,17 @@ Create the parent directory first and choose an unused output path. A successful
 publishes the finished file or set of layers. Ctrl+C cancels the job. Layers and master
 write progressively and can exceed the in-memory video limits. Allow disk space for the
 entire output and memory for each requested canvas.
+
+### Rendering a range
+
+Set `"range": { "start": 210, "end": 340 }` alongside `job` to output frames 210
+through 339. Omit it for all visible frames. Start and end are integers satisfying
+`0 <= start < end <= job.frameCount`. Validation still covers the full score.
+The renderer advances and draws from the beginning of pre-roll, including any direction
+callbacks, so trails, births and camera motion match a full run. It stops before `end`.
+A late cut still pays for that prefix. PNG filenames and direction indices stay absolute.
+Video and master timestamps start at zero. `check` reports the selected video length
+separately from the original `job.frameCount`.
 
 ### Job and direction module
 
@@ -310,9 +341,12 @@ for opacity and ratios, and milliseconds for `edgeFrequency`. Omitted fields use
 defaults. For Free flight, set `rangeMode` to `experimental` and supply a camera such as
 `{ "mode": "free", "z": 4, "freePitch": 0.1, "freeZoom": 1.2 }`.
 
-Events and births use seconds relative to the first visible frame. Use `i / fps`
-to mark a specific frame. Events at one instant are applied in declaration order, followed
-by births at that instant. An explicit `births` list controls the generative scene completely,
+An event uses exactly one time coordinate, either `"frame": 56` for an integer frame
+or `"at": 0.941` for seconds relative to the first visible frame. Seconds can land
+between frames. For births use seconds or frame objects, for example
+`"births": [{ "frame": -1 }, 0, 0.47619047619047616, { "frame": 56 }]`.
+At one instant, the renderer samples the tracks first, then applies explicit edits
+in declaration order, then processes births. An explicit `births` list controls the generative scene completely,
 including silence when the list is empty. Omit it for periodic births. For 126 BPM use
 birth times calculated as `i * 10 / 21` seconds, which bypass the slider's 0.1 s grid.
 Timed edits can change the camera, style and live parameters. Set the spawn mode and
@@ -323,6 +357,46 @@ Pre-roll draws hidden frames before index zero to prepare the simulation and tra
 `population` selects `full` or `intro` for the starting generative population. All outputs use
 visible indices from zero through `frameCount - 1`. Schedule events and births between
 `-preRollFrames / fps` and `(frameCount - 1) / fps`, inclusive.
+
+### Precision and tracks
+
+Jobs default to `"precision": "grid"`, using the editor steps. For example, a
+`trailHalfLife` of 0.004 seconds rounds to zero. Set `"precision": "continuous"` inside
+`job` to keep fractional values throughout the initial document, events and curve samples.
+Both modes enforce bounds, integer point and ring counts, and camera constraints.
+The editor, presets and saved documents keep their usual steps.
+
+Both `check` and `render` return `warnings` grouped by field and adjustment
+(`rounded`, `clamped`, `wrapped` or `normalized`). Each group includes a count
+and up to three examples with requested and effective values. Counts cover authored
+values, including keys and implicit range changes, even when the effective value
+stays the same. Intermediate samples are not enumerated. The returned job keeps
+its authored events and keys so it can be rendered again.
+
+A track specifies one field, an interpolation and one or more keys. Key frames
+must strictly increase and can include negative pre-roll indices. Multiple segments
+on an axis must have disjoint frame spans. To cut sharply, end one segment on
+frame 55 and start another on frame 56. Outside each span the track stops writing.
+Its last value persists until an edit or another source of motion changes it.
+
+- `step` holds the previous key, `linear` interpolates at constant speed and
+  `smooth` uses monotone cubic Hermite interpolation with zero endpoint and reversal
+  velocities. The renderer interpolates authored values before applying the job's precision.
+- Use `yaw`, `pitch`, `zoom`, `x`, `y`, `z`, `freeYaw`, `freePitch`, `roll` or
+  `freeZoom`, each prefixed with `camera.`. Angles interpolate as written in radians,
+  including full turns, before camera wrapping. A yaw track controls orbit yaw while
+  active. Automatic orbit can resume after the last key.
+- Use `parameters.` with `planeAngle`, `innerRatio`, `speed`, `size`, `lineWidth`,
+  `chordAlpha` or `trailHalfLife`. A sampled speed applies to the next time interval.
+  Use events for discrete edits such as projection or appearance.
+- Set `job.edgeStride` for an initial connection pattern or use a `step` track with
+  field `edgeStride`. A positive integer selects the stride and a key value of `null`
+  restores automatic connections. A direction module can override the stride for a
+  single frame. Validation checks the integer ahead of time. The upper limit depends
+  on the participating points when chords are drawn, so a runtime error includes the
+  affected frame index.
+
+### Direction modules
 
 Use a trusted local ES module for direction. Its default export runs in Chromium after each
 simulation step and before drawing. The function can be async. Its argument contains
@@ -352,9 +426,11 @@ Existing trails still decay. Transparent passes use float16 canvases when availa
 On 8-bit canvases, small fades are grouped and faint residual pixels can remain.
 
 In JavaScript with OffscreenCanvas, import
-[`renderFrames(job, direct?)`](src/capture/render-frames.js) and use `for await` to consume
+[`renderFrames(job, direct?, options?)`](src/capture/render-frames.js) and use `for await` to consume
 `{ index, time, simulationTime, canvases }`. Finish reading each requested canvas before
 advancing the iterator, since the renderer reuses the same canvas for subsequent frames.
+Use `renderFrames(job, undefined, { range: { start: 210, end: 340 } })` for a slice
+with absolute `index`, `time` and `simulationTime` values.
 
 ## Development and verification
 

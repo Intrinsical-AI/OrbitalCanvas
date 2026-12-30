@@ -84,14 +84,14 @@ export function defaultDocument(appearance = 'dark') {
 }
 
 /** Complete and partial documents share the same field normalization. */
-export function validateDocument(input) {
+export function validateDocument(input, precision = 'grid') {
   const doc = defaultDocument();
-  applyFields(doc, fieldChanges(doc, input), 'after');
+  applyFields(doc, fieldChanges(doc, input, precision), 'after');
   return doc;
 }
 
 /** Only these scalar fields (at most one nested group) participate in authored edits. */
-export function fieldChanges(document, patch) {
+export function fieldChanges(document, patch, precision = 'grid') {
   fields(patch, document, 'document');
   const changes = [];
   const add = (group, key, after) => {
@@ -115,7 +115,8 @@ export function fieldChanges(document, patch) {
       normalizeParameter(
         key,
         Object.hasOwn(parameters, key) ? parameters[key] : document.parameters[key],
-        mode
+        mode,
+        precision
       )
     );
   if (patch.camera !== undefined || mode !== document.rangeMode) {

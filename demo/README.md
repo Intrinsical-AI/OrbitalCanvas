@@ -44,7 +44,7 @@ python3 -B demo/montaje.py --captura "$base/piezas" --salida "$base/entregas" --
 ```
 
 La última línea indica la ruta de un MP4 nuevo a 1080p y 30 fps. Lo acompañan un
-SRT y un manifiesto con los cinco bloques de `VIDEO-DEMO-SPECS-V1.md`, sus
+SRT y un manifiesto con los cinco bloques de `coding-art/VIDEO-DEMO-SPECS-V1.md`, sus
 intervalos y las fuentes de las tarjetas. El audio predeterminado es silencio
 estéreo. Para añadir música usa `--musica pista.wav --ficha pista.json` con
 `fuente`, `licencia` y `atribucion`. Conserva la pista y su ficha con las piezas.
@@ -58,5 +58,5 @@ El montaje se declara parcial si faltan el arranque en terminal, la imagen PNG
 mostrada o la reproducción del vídeo descargado. El cierre solo anuncia lo visto.
 Para remontarla conserva el archivo histórico y trabaja en una copia de sus piezas.
 
-Archiva las entregas y piezas fuera del repo en
-`artefactos-demo/v1/orbital-canvas/<fecha>/`.
+Desde la raíz de Orbital Canvas, archiva las entregas y piezas fuera del repo
+en `../artefactos/demos/v1/orbital-canvas/<fecha>/`.

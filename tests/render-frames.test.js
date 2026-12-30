@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { renderFrames } from '../src/capture/render-frames.js';
+import { prepareRenderJob } from '../src/capture/render-job.js';
+import { renderFrames, renderPreparedFrames } from '../src/capture/render-frames.js';
 import { defaultDocument } from '../src/model/document.js';
 
 const paint = vi.hoisted(() => vi.fn());
@@ -9,6 +10,10 @@ vi.mock('../src/view/renderer.js', () => ({
   },
 }));
 const job = { width: 64, height: 64, fps: 60, frameCount: 1829 };
+
+it('rejects unknown frame options before starting a render', async () => {
+  await expect(renderFrames(job, undefined, { canvas: {} }).next()).rejects.toThrow(/canvas/);
+});
 
 function canvas() {
   vi.stubGlobal(
@@ -164,3 +169,161 @@ it.each([null, 'false', { edges: 'false' }, { edgeStirde: 1 }])(
     expect(paint).not.toHaveBeenCalled();
   }
 );
+
+const curve = (field, interpolation, ...pairs) => ({
+  field,
+  interpolation,
+  keys: pairs.map(([frame, value]) => ({ frame, value })),
+});
+async function directed(settings, options, callback) {
+  canvas();
+  const snapshots = [],
+    emitted = [];
+  for await (const frame of renderFrames(
+    { ...job, frameCount: 8, ...settings },
+    (frame) => {
+      snapshots.push(frame.document);
+      return callback?.(frame);
+    },
+    options
+  ))
+    emitted.push([frame.index, frame.time, frame.simulationTime]);
+  return { snapshots, emitted };
+}
+
+it('samples curves before explicit frame accents and applies births last', async () => {
+  const counts = [];
+  const { snapshots } = await directed(
+    {
+      document: { parameters: { numPoints: 3, maxRings: 8 } },
+      population: 'intro',
+      births: [{ frame: 2 }],
+      precision: 'continuous',
+      events: [
+        { frame: 2, patch: { parameters: { size: 4.09, numPoints: 4 } } },
+        { at: 2 / 60, patch: { parameters: { size: 4.11 } } },
+      ],
+      tracks: [curve('parameters.size', 'linear', [0, 1.05], [4, 2.05])],
+    },
+    undefined,
+    ({ points }) => {
+      counts.push(points.length);
+    }
+  );
+  expect(counts.slice(0, 4)).toEqual([3, 3, 8, 8]);
+  const sizes = snapshots.map((x) => x.parameters.size);
+  expect(sizes[1]).toBeCloseTo(1.3, 12);
+  expect(sizes[2]).toBe(4.11);
+  expect(sizes[3]).toBeCloseTo(1.8, 12);
+  expect(sizes.at(-1)).toBe(2.05);
+});
+
+it('preserves independent camera axes, multi-turn yaw, accents and orbit resumption', async () => {
+  const { snapshots } = await directed({
+    tracks: [
+      curve('camera.yaw', 'linear', [1, 0], [5, 4 * Math.PI]),
+      curve('camera.pitch', 'smooth', [0, 0], [4, 1]),
+      curve('camera.zoom', 'step', [0, 1], [3, 2]),
+    ],
+    events: [
+      { frame: 3, patch: { camera: { pitch: 0.11 }, view: '2d' } },
+      { frame: 4, patch: { view: '3d' } },
+    ],
+  });
+  const cameras = snapshots.map((x) => x.camera);
+  expect(cameras[1].pitch).toBe(0.15625);
+  expect(cameras[2].pitch).toBe(0.5);
+  expect(cameras[3].pitch).toBe(0.11);
+  expect(cameras[3].zoom).toBe(2);
+  expect(cameras[4].pitch).toBe(1);
+  expect(cameras.slice(1, 6).map((c) => c.yaw)).toEqual([0, -Math.PI, 0, -Math.PI, 0]);
+  expect(cameras[6].yaw).toBeCloseTo(0.12 / 60, 12);
+});
+
+it('holds gaps and cuts without smoothing across adjacent segments', async () => {
+  const { snapshots } = await directed({
+    frameCount: 64,
+    tracks: [
+      curve('camera.pitch', 'smooth', [56, -1], [59, 0], [63, 0]),
+      curve('camera.pitch', 'smooth', [45, 0], [50, 1], [55, 0.9]),
+      curve('camera.pitch', 'linear', [0, 0.8], [3, 0.5]),
+    ],
+  });
+  const pitch = snapshots.map((x) => x.camera.pitch);
+  expect(pitch[44]).toBe(0.5);
+  expect(pitch.slice(45, 51)).toEqual([...pitch.slice(45, 51)].sort((a, b) => a - b));
+  expect(pitch[49]).toBeCloseTo(0.896);
+  expect(pitch.slice(50, 56).every((v) => v >= 0.9 && v <= 1)).toBe(true);
+  expect(pitch.slice(55, 57)).toEqual([0.9, -1]);
+  expect(pitch.slice(59)).toEqual([0, 0, 0, 0, 0]);
+});
+
+it('directs a free camera while honoring preroll, absolute selection and stride overrides', async () => {
+  const indices = [];
+  const { snapshots, emitted } = await directed(
+    {
+      preRollFrames: 2,
+      edgeStride: 3,
+      document: { rangeMode: 'experimental', camera: { mode: 'free' } },
+      tracks: [
+        curve('edgeStride', 'step', [-1, 4], [2, null]),
+        curve('camera.roll', 'linear', [-2, 0], [2, 1]),
+        curve('camera.x', 'linear', [-1, -1], [1, 1]),
+        curve('camera.freeZoom', 'step', [2, 1.8]),
+      ],
+    },
+    { range: { start: 2, end: 4 } },
+    ({ index }) => {
+      indices.push(index);
+      if (index === 1) return { edgeStride: 2 };
+    }
+  );
+  expect(indices).toEqual([-2, -1, 0, 1, 2, 3]);
+  expect(snapshots[2].camera).toMatchObject({ roll: 0.5, x: 0 });
+  expect(snapshots[4].camera.freeZoom).toBe(1.8);
+  expect(paint.mock.calls.map((args) => args[6].edgeStride)).toEqual([
+    3,
+    4,
+    4,
+    2,
+    undefined,
+    undefined,
+  ]);
+  expect(emitted).toEqual([
+    [2, 2 / 60, 4 / 60],
+    [3, 3 / 60, 5 / 60],
+  ]);
+});
+
+it('interpolates monotone uneven keys and snaps only the resulting samples in grid mode', async () => {
+  const tracks = [curve('parameters.size', 'smooth', [0, 1.05], [2, 2.05], [7, 3.05])];
+  const { snapshots } = await directed({ tracks, precision: 'continuous' });
+  const values = snapshots.map((x) => x.parameters.size);
+  const slope = 21 / (12 / 0.5 + 9 / 0.2);
+  expect(values[1]).toBeCloseTo(1.55 - 0.25 * slope, 12);
+  expect(values).toEqual([...values].sort((a, b) => a - b));
+  const grid = await directed({ tracks });
+  expect(grid.snapshots.map((x) => x.parameters.size)).toEqual(
+    values.map((v) => Math.round(v * 2) / 2)
+  );
+});
+
+it('replays a prepared schedule without changing its initial document', async () => {
+  canvas();
+  const prepared = prepareRenderJob({
+    ...job,
+    frameCount: 2,
+    events: [{ frame: 1, patch: { parameters: { speed: 2 } } }],
+  });
+  const initial = structuredClone(prepared.job);
+  for (let run = 0; run < 2; run++) {
+    const speeds = [];
+    for await (const frame of renderPreparedFrames(prepared, ({ document }) => {
+      speeds.push(document.parameters.speed);
+    })) {
+      expect(frame.index).toBeLessThan(2);
+    }
+    expect(speeds).toEqual([0.5, 2]);
+    expect(prepared.job).toEqual(initial);
+  }
+});

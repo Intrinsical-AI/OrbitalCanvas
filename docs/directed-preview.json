@@ -1,0 +1,70 @@
+{
+  "target": "preview",
+  "out": "orbit-review",
+  "range": { "start": 12, "end": 132 },
+  "sheetFrames": [12, 24, 48, 59, 60, 84, 108, 131],
+  "job": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 60,
+    "frameCount": 144,
+    "preRollFrames": 12,
+    "precision": "continuous",
+    "document": {
+      "camera": { "autoOrbit": false },
+      "parameters": {
+        "spawnMode": "static",
+        "ringCount": 5,
+        "numPoints": 29,
+        "innerRatio": 0.435,
+        "shape": "disc",
+        "color": "#ffa761",
+        "chordAlpha": 0.413,
+        "trailHalfLife": 0.038,
+        "lineWidth": 1.24
+      }
+    },
+    "edgeStride": 59,
+    "tracks": [
+      {
+        "field": "camera.pitch",
+        "interpolation": "smooth",
+        "keys": [
+          { "frame": -12, "value": 1.54 },
+          { "frame": 48, "value": 0.12 },
+          { "frame": 84, "value": 0.64 },
+          { "frame": 131, "value": 1.54 }
+        ]
+      },
+      {
+        "field": "camera.yaw",
+        "interpolation": "linear",
+        "keys": [
+          { "frame": 0, "value": 2.75 },
+          { "frame": 131, "value": 4.25 }
+        ]
+      },
+      {
+        "field": "parameters.planeAngle",
+        "interpolation": "smooth",
+        "keys": [
+          { "frame": -12, "value": 0.02 },
+          { "frame": 48, "value": 0.78 },
+          { "frame": 131, "value": 0.02 }
+        ]
+      },
+      {
+        "field": "edgeStride",
+        "interpolation": "step",
+        "keys": [
+          { "frame": 60, "value": 11 },
+          { "frame": 108, "value": null }
+        ]
+      }
+    ],
+    "events": [
+      { "frame": 60, "patch": { "parameters": { "lineWidth": 2.26 } } },
+      { "at": 1.075, "patch": { "parameters": { "lineWidth": 1.24 } } }
+    ]
+  }
+}

@@ -17,6 +17,7 @@ function setup() {
       diagnostics: { textContent: '', hidden: true },
       shortcuts: { open: false },
     },
+    storageBase: null,
     destroyed: false,
     sharing: { invalidate: vi.fn(), clear: vi.fn() },
     statusTimer: null,
@@ -526,4 +527,26 @@ it('copies the exact render job and retires a fallback for an earlier capture', 
   expect(el.renderJobFallback.hidden).toBe(false);
   expect(JSON.parse(el.renderJobText.value)).toEqual(renderJob);
   expect(el.renderJobText.focus).toHaveBeenCalledOnce();
+});
+
+it('keeps unsaved changes and restores the current URL if navigation would lose them', () => {
+  const app = editingApp();
+  Object.assign(app, {
+    documentHash: '#v=2&numPoints=40',
+    dirty: true,
+    pressedKeys: new Set(),
+    controls: { retireRangeDrag: vi.fn() },
+    capture: { exporting: false },
+  });
+  app.el.captureNavigation = {};
+  app.el.editPage = { contains: () => false };
+  const url = new URL('https://example.test/#v=2&numPoints=24');
+  vi.stubGlobal('location', url);
+  const replaceState = vi.fn();
+  vi.stubGlobal('window', { history: { replaceState } });
+  const before = app.document;
+  expect(app.followHash()).toBe(false);
+  expect(app.dirty).toBe(true);
+  expect(app.document).toBe(before);
+  expect(replaceState.mock.calls[0][2].hash).toBe('#v=2&numPoints=40');
 });

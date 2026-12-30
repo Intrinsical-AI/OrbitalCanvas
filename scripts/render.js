@@ -1,3 +1,4 @@
+import { RANGE, SHEET_FRAMES } from '../src/capture/output.js';
 import { parseJson } from '../src/model/json.js';
 import { spawn } from 'node:child_process';
 import {
@@ -14,13 +15,8 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import {
-  checkFields,
-  invalid,
-  prepareRenderJob,
-  RENDER_JOB,
-  TARGET_CONSTRAINTS,
-} from '../src/capture/render-job.js';
+import { checkFields, invalid } from '../src/capture/validation.js';
+import { prepareRenderJob, RENDER_JOB, TARGET_CONSTRAINTS } from '../src/capture/render-job.js';
 
 const BUILD = fileURLToPath(new URL('../dist', import.meta.url));
 const ORIGIN = 'https://orbital.test';
@@ -33,14 +29,21 @@ const operations = [
   },
   {
     name: 'render',
-    description: 'Publish a video, master or numbered layers to a new path.',
+    description: 'Publish a video, preview, master or numbered layers to a new path.',
     access: 'execute',
     scope: 'job',
   },
 ];
-const targets = ['video', 'layers', 'master'];
+const targets = ['video', 'layers', 'master', 'preview'];
 const text = { type: 'string', minLength: 1 };
-const requestFields = { job: RENDER_JOB, target: { enum: targets }, out: text, module: text };
+const requestFields = {
+  job: RENDER_JOB,
+  target: { enum: targets },
+  out: text,
+  module: text,
+  range: RANGE,
+  sheetFrames: SHEET_FRAMES,
+};
 const schema = 'https://json-schema.org/draft/2020-12/schema';
 
 function describe(operation) {
@@ -68,17 +71,39 @@ function describe(operation) {
           required: ['outcome', 'result', 'warnings'],
           properties: {
             outcome: { const: 'success' },
-            warnings: { type: 'array' },
+            warnings: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['code', 'field', 'count', 'examples'],
+                properties: {
+                  code: { enum: ['rounded', 'clamped', 'wrapped', 'normalized'] },
+                  field: text,
+                  count: { type: 'integer', minimum: 1 },
+                  examples: { type: 'array', maxItems: 3, items: { type: 'object' } },
+                },
+              },
+            },
             result: render
               ? {
                   type: 'object',
                   required: ['output', 'target'],
-                  properties: { output: text, target: { enum: targets } },
+                  properties: {
+                    output: text,
+                    target: { enum: targets },
+                    range: RANGE,
+                    sheetFrames: SHEET_FRAMES,
+                  },
                 }
               : {
                   type: 'object',
                   required: ['job'],
-                  properties: { job: RENDER_JOB, video: { type: 'object' } },
+                  properties: {
+                    job: RENDER_JOB,
+                    video: { type: 'object' },
+                    range: RANGE,
+                    sheetFrames: SHEET_FRAMES,
+                  },
                 },
           },
         },
@@ -108,15 +133,15 @@ function readRequest(path) {
 
 async function execute(args, controller) {
   const [action, name, flag, path] = args;
-  if (action === 'list' && args.length === 1) return { operations };
+  if (action === 'list' && args.length === 1) return { result: { operations } };
   const operation = operations.find((item) => item.name === name);
   if (!operation) throw new Error('Choose an operation from list.');
-  if (action === 'schema' && args.length === 2) return describe(operation);
+  if (action === 'schema' && args.length === 2) return { result: describe(operation) };
   if (action !== 'call' || !(args.length === 2 || (args.length === 4 && flag === '--input')))
     throw new Error('Use list, schema NAME or call NAME [--input FILE|-].');
   const data = readRequest(path);
   checkFields(data, Object.keys(requestFields), '');
-  if (!targets.includes(data.target)) invalid('/target', 'Choose video, layers or master.');
+  if (!targets.includes(data.target)) invalid('/target', `Choose one of: ${targets.join(', ')}.`);
   for (const key of ['module', 'out']) {
     if (
       (key in data || (key === 'out' && name === 'render')) &&
@@ -129,21 +154,34 @@ async function execute(args, controller) {
   const container = outputContainer(target, output);
   let prepared;
   try {
-    prepared = prepareRenderJob(data.job, { target, container });
+    prepared = prepareRenderJob(data.job, {
+      target,
+      container,
+      range: data.range,
+      sheetFrames: data.sheetFrames,
+    });
   } catch (error) {
-    error.path = error.path && error.path !== '/' ? '/job' + error.path : '/job';
+    if (!/^\/(range|sheetFrames)(\/|$)/.test(error.path))
+      error.path = error.path && error.path !== '/' ? '/job' + error.path : '/job';
     throw error;
   }
-  const { job, video } = prepared;
+  const { job, video, warnings, range, sheetFrames } = prepared;
+  const selection = {
+    ...(data.range !== undefined && { range }),
+    ...(sheetFrames && { sheetFrames }),
+  };
   const source = await directionSource(data.module);
-  if (name === 'check') return { job, video };
+  if (name === 'check') return { result: { job, video, ...selection }, warnings };
   try {
-    await run({ job, target, container, output, source }, controller);
+    await run(
+      { job, target, container: video?.container, output, source, range, sheetFrames },
+      controller
+    );
   } catch (error) {
     error.operational = true;
     throw error;
   }
-  return { output, target };
+  return { result: { output, target, ...selection }, warnings };
 }
 
 async function assertAbsent(path) {
@@ -281,7 +319,7 @@ async function directionSource(module) {
   return source;
 }
 
-async function run({ job, target, container, output, source }, controller) {
+async function run({ job, target, container, output, source, range, sheetFrames }, controller) {
   const { signal } = controller;
   await assertAbsent(output);
   const build = await realpath(BUILD).catch(() => null);
@@ -302,7 +340,8 @@ async function run({ job, target, container, output, source }, controller) {
   signal.addEventListener('abort', closeBrowser, { once: true });
   try {
     signal.throwIfAborted();
-    if (target === 'layers') await mkdir(stage);
+    const directoryOutput = target === 'layers' || target === 'preview';
+    if (directoryOutput) await mkdir(stage);
     browser = await chromium.launch({ handleSIGINT: false, handleSIGTERM: false });
     signal.throwIfAborted();
     const page = await browser.newPage();
@@ -310,11 +349,20 @@ async function run({ job, target, container, output, source }, controller) {
     const write = async (data, index, layer) => {
       signal.throwIfAborted();
       if (!(data instanceof Uint8Array)) throw new Error('Invalid frame bytes from Chromium.');
-      if (target === 'video') {
-        await writeFile(stage, data, { signal, flag: 'wx' });
+      if (target === 'video' || target === 'preview') {
+        const file =
+          target === 'video'
+            ? stage
+            : join(stage, layer === 'sheet' ? 'sheet.png' : 'preview.' + container);
+        await writeFile(file, data, { signal, flag: 'wx' });
         return;
       }
-      if (!Number.isSafeInteger(index) || index < 0 || !job.layers.includes(layer))
+      if (
+        !Number.isSafeInteger(index) ||
+        index < range.start ||
+        index >= range.end ||
+        !job.layers.includes(layer)
+      )
         throw new Error('Invalid frame index or layer from Chromium.');
       if (target === 'master') {
         master ??= startMaster(stage, job.fps, controller);
@@ -322,7 +370,7 @@ async function run({ job, target, container, output, source }, controller) {
         return;
       }
       const directory = join(stage, layer);
-      if (index === 0) await mkdir(directory);
+      if (index === range.start) await mkdir(directory);
       const filename = String(index).padStart(digits, '0') + '.png';
       await writeFile(join(directory, filename), data, { signal, flag: 'wx' });
     };
@@ -333,10 +381,12 @@ async function run({ job, target, container, output, source }, controller) {
       target,
       container,
       moduleUrl,
+      range,
+      sheetFrames,
     });
     await master?.finish();
     signal.throwIfAborted();
-    await publish(stage, output, target === 'layers');
+    await publish(stage, output, directoryOutput);
   } catch (error) {
     throw signal.aborted ? signal.reason : error;
   } finally {
@@ -357,8 +407,8 @@ if (import.meta.main) {
   process.on('SIGINT', cancel);
   process.on('SIGTERM', cancel);
   try {
-    const result = await execute(process.argv.slice(2), controller);
-    console.log(JSON.stringify({ outcome: 'success', result, warnings: [] }));
+    const { result, warnings = [] } = await execute(process.argv.slice(2), controller);
+    console.log(JSON.stringify({ outcome: 'success', result, warnings }));
   } catch (error) {
     const outcome = controller.signal.aborted
       ? 'uncertain'
